@@ -27,6 +27,7 @@ export const DEFAULT_STORAGE: StorageData = {
     activeThemeId: FREE_THEMES[0].id,
     mode: FREE_THEMES[0].mode,
     customAccent: FREE_THEMES[0].accent,
+    fontFamily: 'default',
   },
   websiteProfiles: {},
   petState: {

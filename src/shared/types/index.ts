@@ -20,11 +20,30 @@ export interface PomodoroState {
 
 export type ThemeMode = 'dark' | 'light';
 
+export type FontPresetId =
+  | 'default'
+  | 'modern'
+  | 'serif'
+  | 'mono'
+  | 'rounded'
+  | 'readable';
+
+export interface FontPreset {
+  id: FontPresetId;
+  name: string;
+  stack: string;
+  isPro: boolean;
+}
+
 export interface ThemePreset {
   id: string;
   name: string;
+  tagline: string;
   mode: ThemeMode;
   background: string;
+  backgroundSecondary: string;
+  glowPrimary: string;
+  glowSecondary: string;
   text: string;
   accent: string;
 }
@@ -34,6 +53,7 @@ export interface ThemeSettings {
   activeThemeId: string;
   mode: ThemeMode;
   customAccent: string;
+  fontFamily?: FontPresetId;
 }
 
 export type WebsiteProfiles = Record<string, ThemeSettings>;

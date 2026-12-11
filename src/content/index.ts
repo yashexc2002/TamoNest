@@ -8,6 +8,11 @@ import type { ContentMessage, PetState } from '../shared/types';
 
 let petController: PetWidgetController | null = null;
 
+async function syncCurrentPageTheme(): Promise<void> {
+  const { settings } = await resolveThemeForHost(window.location.hostname);
+  applyThemeToPage(settings);
+}
+
 async function initTamoNestContent(): Promise<void> {
   console.log('TamoNest Content Script loaded on:', window.location.hostname);
 
@@ -42,18 +47,24 @@ chrome.runtime.onMessage.addListener(
 );
 
 chrome.storage.onChanged.addListener((changes, areaName) => {
-  if (areaName !== 'local' || !changes.petState?.newValue) return;
+  if (areaName !== 'local') return;
 
-  const newPet = changes.petState.newValue as PetState;
-  const oldPet = changes.petState.oldValue as PetState | undefined;
+  if (changes.themeSettings || changes.websiteProfiles) {
+    void syncCurrentPageTheme();
+  }
 
-  petController?.setLevel(newPet.level);
+  if (changes.petState?.newValue) {
+    const newPet = changes.petState.newValue as PetState;
+    const oldPet = changes.petState.oldValue as PetState | undefined;
 
-  if (oldPet && newPet.level > oldPet.level) {
-    petController?.react(`LEVEL UP! Lvl ${newPet.level} 🎉`);
-  } else if (oldPet && newPet.xp > oldPet.xp) {
-    const gained = newPet.xp - oldPet.xp;
-    petController?.react(`+${gained} XP! 🌟`);
+    petController?.setLevel(newPet.level);
+
+    if (oldPet && newPet.level > oldPet.level) {
+      petController?.react(`LEVEL UP! Lvl ${newPet.level} 🎉`);
+    } else if (oldPet && newPet.xp > oldPet.xp) {
+      const gained = newPet.xp - oldPet.xp;
+      petController?.react(`+${gained} XP! 🌟`);
+    }
   }
 });
 

@@ -27,10 +27,6 @@ import type {
   ReminderSettings,
 } from '../shared/types';
 
-// Temporary 1x1 PNG fallback jab tak hum real branded icons add nahi karte
-const FALLBACK_NOTIFICATION_ICON =
-  'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
-
 async function syncReminderAlarms(settings: ReminderSettings): Promise<void> {
   if (settings.waterEnabled) {
     await chrome.alarms.create(ALARM_NAMES.WATER_REMINDER, {
@@ -52,7 +48,7 @@ async function syncReminderAlarms(settings: ReminderSettings): Promise<void> {
 function showNotification(id: string, title: string, message: string): void {
   chrome.notifications.create(id, {
     type: 'basic',
-    iconUrl: FALLBACK_NOTIFICATION_ICON,
+    iconUrl: chrome.runtime.getURL('icons/icon128.png'),
     title,
     message,
     priority: 1,
@@ -199,7 +195,10 @@ chrome.runtime.onMessage.addListener(
       try {
         if (message.type === 'START_POMODORO') {
           const current = await getStorageValue('pomodoroState');
-          const safeDuration = Math.max(1, Math.min(7200, message.durationSeconds));
+          const safeDuration = Math.max(
+            1,
+            Math.min(7200, message.durationSeconds)
+          );
           const endTime = Date.now() + safeDuration * 1000;
 
           const nextState: PomodoroState = {

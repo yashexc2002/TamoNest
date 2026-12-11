@@ -10,8 +10,6 @@ import {
   Save,
   Lock,
   Bell,
-  Droplets,
-  Eye,
 } from 'lucide-react';
 import { PLAN_LIMITS } from '../shared/config/planLimits';
 import { FREE_THEMES } from '../shared/constants/themes';
@@ -36,9 +34,6 @@ const PET_EVOLUTION_EMOJI: Record<number, string> = {
   4: '🦅',
   5: '🐉',
 };
-
-const WATER_INTERVAL_OPTIONS = [30, 45, 60, 90];
-const EYE_INTERVAL_OPTIONS = [15, 20, 30, 45];
 
 async function sendBgMessage(
   message: BackgroundMessage
@@ -208,7 +203,7 @@ export default function OptionsApp() {
     });
 
     if (res.ok) {
-      showNotice('success', 'Smart Reminder schedules updated!');
+      showNotice('success', 'Notification preference updated!');
     }
   };
 
@@ -237,8 +232,8 @@ export default function OptionsApp() {
                 </span>
               </div>
               <p className="text-xs text-slate-400">
-                Manage your account, cloud backup, virtual pet, reminders, and
-                website profiles.
+                Manage your account, cloud backup, virtual pet, notifications,
+                and website profiles.
               </p>
             </div>
           </div>
@@ -362,161 +357,45 @@ export default function OptionsApp() {
           )}
         </section>
 
-        {/* Section 2: Smart Reminders */}
+        {/* Section 2: Notifications */}
         <section className="rounded-2xl border border-slate-800 bg-slate-900/60 p-5">
-          <div className="flex items-center justify-between">
-            <div>
-              <h2 className="text-sm font-semibold text-slate-100">
-                Smart Reminders
-              </h2>
-              <p className="mt-0.5 text-xs text-slate-400">
-                Stay healthy and focused with background desktop notifications.
-              </p>
-            </div>
-            {!isPro && (
-              <span className="flex items-center gap-1 rounded-md bg-amber-500/10 px-2 py-1 text-[11px] font-medium text-amber-300">
-                <Lock className="h-3 w-3" />
-                Custom intervals (Pro)
-              </span>
-            )}
-          </div>
+          <h2 className="text-sm font-semibold text-slate-100">
+            Notifications
+          </h2>
+          <p className="mt-0.5 text-xs text-slate-400">
+            Water & Eye-Rest reminders can now be toggled directly from the
+            Popup → Focus tab.
+          </p>
 
-          <div className="mt-4 flex flex-col gap-3">
-            {/* Water Reminder Row */}
-            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-800 bg-slate-950/60 px-4 py-3">
-              <div className="flex items-center gap-3">
-                <Droplets className="h-4 w-4 text-sky-400" />
-                <div>
-                  <p className="text-xs font-semibold text-slate-100">
-                    Water Reminder
-                  </p>
-                  <p className="text-[11px] text-slate-400">
-                    Hydration alert every {reminders.waterIntervalMinutes} min
-                  </p>
-                </div>
-              </div>
-
-              <div className="flex items-center gap-3">
-                <select
-                  disabled={!isPro || !reminders.waterEnabled}
-                  value={reminders.waterIntervalMinutes}
-                  onChange={(e) =>
-                    void handleUpdateReminders({
-                      ...reminders,
-                      waterIntervalMinutes: Number(e.target.value),
-                    })
-                  }
-                  className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1 text-xs text-slate-200 outline-none disabled:cursor-not-allowed disabled:opacity-45"
-                >
-                  {WATER_INTERVAL_OPTIONS.map((mins) => (
-                    <option key={mins} value={mins}>
-                      Every {mins}m
-                    </option>
-                  ))}
-                </select>
-
-                <button
-                  type="button"
-                  onClick={() =>
-                    void handleUpdateReminders({
-                      ...reminders,
-                      waterEnabled: !reminders.waterEnabled,
-                    })
-                  }
-                  className={`rounded-full px-3 py-1 text-[11px] font-semibold transition ${
-                    reminders.waterEnabled
-                      ? 'bg-emerald-500/20 text-emerald-300'
-                      : 'bg-slate-800 text-slate-400'
-                  }`}
-                >
-                  {reminders.waterEnabled ? 'ON' : 'OFF'}
-                </button>
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-800 bg-slate-950/60 px-4 py-3">
+            <div className="flex items-center gap-3">
+              <Bell className="h-4 w-4 text-indigo-400" />
+              <div>
+                <p className="text-xs font-semibold text-slate-100">
+                  Pomodoro Break Notifications
+                </p>
+                <p className="text-[11px] text-slate-400">
+                  Desktop alert when a focus or break session finishes
+                </p>
               </div>
             </div>
 
-            {/* Eye-Rest Reminder Row */}
-            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-800 bg-slate-950/60 px-4 py-3">
-              <div className="flex items-center gap-3">
-                <Eye className="h-4 w-4 text-emerald-400" />
-                <div>
-                  <p className="text-xs font-semibold text-slate-100">
-                    Eye-Rest Reminder (20-20-20)
-                  </p>
-                  <p className="text-[11px] text-slate-400">
-                    Look away alert every {reminders.eyeRestIntervalMinutes} min
-                  </p>
-                </div>
-              </div>
-
-              <div className="flex items-center gap-3">
-                <select
-                  disabled={!isPro || !reminders.eyeRestEnabled}
-                  value={reminders.eyeRestIntervalMinutes}
-                  onChange={(e) =>
-                    void handleUpdateReminders({
-                      ...reminders,
-                      eyeRestIntervalMinutes: Number(e.target.value),
-                    })
-                  }
-                  className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1 text-xs text-slate-200 outline-none disabled:cursor-not-allowed disabled:opacity-45"
-                >
-                  {EYE_INTERVAL_OPTIONS.map((mins) => (
-                    <option key={mins} value={mins}>
-                      Every {mins}m
-                    </option>
-                  ))}
-                </select>
-
-                <button
-                  type="button"
-                  onClick={() =>
-                    void handleUpdateReminders({
-                      ...reminders,
-                      eyeRestEnabled: !reminders.eyeRestEnabled,
-                    })
-                  }
-                  className={`rounded-full px-3 py-1 text-[11px] font-semibold transition ${
-                    reminders.eyeRestEnabled
-                      ? 'bg-emerald-500/20 text-emerald-300'
-                      : 'bg-slate-800 text-slate-400'
-                  }`}
-                >
-                  {reminders.eyeRestEnabled ? 'ON' : 'OFF'}
-                </button>
-              </div>
-            </div>
-
-            {/* Pomodoro Break Notification Row */}
-            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-800 bg-slate-950/60 px-4 py-3">
-              <div className="flex items-center gap-3">
-                <Bell className="h-4 w-4 text-indigo-400" />
-                <div>
-                  <p className="text-xs font-semibold text-slate-100">
-                    Pomodoro Break Notifications
-                  </p>
-                  <p className="text-[11px] text-slate-400">
-                    Desktop alert when a focus or break session finishes
-                  </p>
-                </div>
-              </div>
-
-              <button
-                type="button"
-                onClick={() =>
-                  void handleUpdateReminders({
-                    ...reminders,
-                    pomodoroNotifications: !reminders.pomodoroNotifications,
-                  })
-                }
-                className={`rounded-full px-3 py-1 text-[11px] font-semibold transition ${
-                  reminders.pomodoroNotifications
-                    ? 'bg-emerald-500/20 text-emerald-300'
-                    : 'bg-slate-800 text-slate-400'
-                }`}
-              >
-                {reminders.pomodoroNotifications ? 'ON' : 'OFF'}
-              </button>
-            </div>
+            <button
+              type="button"
+              onClick={() =>
+                void handleUpdateReminders({
+                  ...reminders,
+                  pomodoroNotifications: !reminders.pomodoroNotifications,
+                })
+              }
+              className={`rounded-full px-3 py-1 text-[11px] font-semibold transition ${
+                reminders.pomodoroNotifications
+                  ? 'bg-emerald-500/20 text-emerald-300'
+                  : 'bg-slate-800 text-slate-400'
+              }`}
+            >
+              {reminders.pomodoroNotifications ? 'ON' : 'OFF'}
+            </button>
           </div>
         </section>
 

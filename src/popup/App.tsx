@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Timer, CheckSquare, Palette, Sparkles, Settings } from 'lucide-react';
 import PomodoroTimer from './components/PomodoroTimer';
 import QuickTasks from './components/QuickTasks';
+import SmartReminders from './components/SmartReminders';
 import ThemeStudio from './components/ThemeStudio';
 import { PLAN_LIMITS } from '../shared/config/planLimits';
 import { XP_REWARDS } from '../shared/constants/alarms';
@@ -168,7 +169,12 @@ export default function App() {
 
       {/* Active Tab Content Area */}
       <main className="flex-1 p-4">
-        {activeTab === 'focus' && <PomodoroTimer />}
+        {activeTab === 'focus' && (
+          <div className="flex flex-col gap-3">
+            <PomodoroTimer />
+            <SmartReminders plan={plan} />
+          </div>
+        )}
         {activeTab === 'tasks' && <QuickTasks plan={plan} />}
         {activeTab === 'themes' && <ThemeStudio plan={plan} />}
       </main>
