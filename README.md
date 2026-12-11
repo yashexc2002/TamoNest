@@ -1,75 +1,44 @@
-# React + TypeScript + Vite
+# TamoNest — Focus, Themes & Virtual Pet
 
-This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
+**TamoNest** is a lightweight, offline-first **Chrome Extension (Manifest V3)** that turns everyday browsing into a calm, gamified productivity workspace.
 
-Currently, two official plugins are available:
+## Features
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+- **Background Pomodoro Timer:** Persistent 25m Focus / 5m Break sessions powered by `chrome.alarms` (keeps running even when the Popup is closed).
+- **Quick Tasks + XP Loop:** Track daily tasks with progress bars and earn `+10 XP` per completed task (with anti-cheat protection).
+- **Theme Studio & Website Profiles:** 6 built-in themes (Midnight, Forest, Sunset, Ocean, Lavender, Warm Paper), Dark/Light mode toggle, debounced Accent Color picker, and per-website saved profiles.
+- **Floating Virtual Pet (Shadow DOM):** Interactive companion across webpages with Walking, Sitting, and Sleeping animations, drag-and-drop movement, hide/show toggle, live focus reactions, and XP-based evolution.
+- **Smart Reminders:** Background desktop notifications for Water (hydration), Eye-Rest (20-20-20 rule), and Pomodoro session alerts.
+- **Settings Dashboard (Options Page):** Manage account sign-in, Cloud Backup/Restore (Pro), reminder schedules, pet name, and saved website profiles.
 
-## React Compiler
+## Free vs. Pro Tiers
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
+| Feature | Free | Pro |
+| :--- | :--- | :--- |
+| Pomodoro Timer & Smart Reminders | Included (fixed intervals) | Included + custom intervals |
+| Active Quick Tasks | Up to 5 active tasks | Unlimited |
+| Website Theme Profiles | Up to 3 websites | Unlimited |
+| Virtual Pet Evolution | Up to Level 3 | Up to Level 5 |
+| Cloud Backup & Sync | Local-only | Multi-device Cloud Sync |
 
-## Expanding the ESLint configuration
+## Architecture Overview
 
-If you are developing a production application, we recommend updating the configuration to enable type-aware lint rules:
+TamoNest follows a 4-part isolated **Manifest V3** architecture:
 
-```js
-export default defineConfig([
-  globalIgnores(['dist']),
-  {
-    files: ['**/*.{ts,tsx}'],
-    extends: [
-      // Other configs...
+- **`src/popup/`** — Quick daily controls (Focus, Tasks, Themes, Pet XP bar).
+- **`src/options/`** — Full-tab Settings Dashboard (Account, Sync, Reminders, Profiles).
+- **`src/background/`** — Event-driven Service Worker (`chrome.alarms`, notifications, API/Auth layer, message router).
+- **`src/content/`** — Lightweight (`~3.3 kB` gzipped) Shadow DOM Virtual Pet + CSS-injection-safe webpage Theme Applier.
+- **`src/shared/`** — Shared TypeScript types, `chrome.storage.local` helpers, security validators, and API/Auth clients.
 
-      // Remove tseslint.configs.recommended and replace with this
-      tseslint.configs.recommendedTypeChecked,
-      // Alternatively, use this for stricter rules
-      tseslint.configs.strictTypeChecked,
-      // Optionally, add this for stylistic rules
-      tseslint.configs.stylisticTypeChecked,
+## Tech Stack
 
-      // Other configs...
-    ],
-    languageOptions: {
-      parserOptions: {
-        project: ['./tsconfig.node.json', './tsconfig.app.json'],
-        tsconfigRootDir: import.meta.dirname,
-      },
-      // other options...
-    },
-  },
-])
+- **UI & Styling:** React, TypeScript, Tailwind CSS v4, Lucide Icons
+- **Build & Extension Tooling:** Vite, CRXJS (`@crxjs/vite-plugin`), Manifest V3
+- **Testing:** Vitest
 
-```
+## Local Development Setup
 
-You can also install [eslint-plugin-react-x](https://npmx.dev/package/eslint-plugin-react-x) and [eslint-plugin-react-dom](https://npmx.dev/package/eslint-plugin-react-dom) for React-specific lint rules:
-
-```js
-// eslint.config.js
-import reactX from 'eslint-plugin-react-x'
-import reactDom from 'eslint-plugin-react-dom'
-
-export default defineConfig([
-  globalIgnores(['dist']),
-  {
-    files: ['**/*.{ts,tsx}'],
-    extends: [
-      // Other configs...
-      // Enable lint rules for React
-      reactX.configs['recommended-typescript'],
-      // Enable lint rules for React DOM
-      reactDom.configs.recommended,
-    ],
-    languageOptions: {
-      parserOptions: {
-        project: ['./tsconfig.node.json', './tsconfig.app.json'],
-        tsconfigRootDir: import.meta.dirname,
-      },
-      // other options...
-    },
-  },
-])
-
-```
+### 1. Install dependencies
+```bash
+npm install
