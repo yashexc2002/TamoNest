@@ -2,6 +2,7 @@ TamoNest respects your privacy. This policy explains what data TamoNest stores, 
 
 ## 1. Local-First Data Storage
 
+
 By default (Free mode), **TamoNest works 100% locally in your browser**. We do not require an account, and we do not collect, track, or sell your browsing history or personal data.
 
 All productivity data is stored locally using `chrome.storage.local`:
@@ -20,12 +21,16 @@ If you voluntarily sign in to enable Cloud Backup & Sync:
 
 ## 3. Why TamoNest Requests Each Permission
 
+## 3. Why TamoNest Requests Each Permission
+
 | Permission | Purpose |
 | :--- | :--- |
 | **`storage`** | Saves your tasks, themes, website profiles, pet progress, and reminder settings locally. |
 | **`alarms`** | Runs your Pomodoro timer and Water / Eye-Rest reminders reliably in the background. |
 | **`notifications`** | Displays desktop alerts when a Pomodoro session or health reminder completes. |
-| **`tabs`** | Detects the active tab's hostname so you can apply themes and manage per-website theme profiles. TamoNest never records or transmits your browsing history. |
+| **`tabs`** | Detects the active tab's hostname and syncs theme updates across open tabs. TamoNest never records or transmits your browsing history. |
+| **`scripting`** | Injects TamoNest's bundled theme and virtual pet script into already-open tabs so themes apply instantly without forcing a page reload. |
+| **Host Permissions (`http://*/*`, `https://*/*`)** | Allows you to apply glass themes, custom fonts, and display your floating Virtual Pet on any website you choose to style. |
 
 ## 4. Third-Party Sharing
 
