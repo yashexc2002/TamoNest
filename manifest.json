@@ -1,0 +1,30 @@
+{
+  "manifest_version": 3,
+  "name": "TamoNest — Focus, Themes & Virtual Pet",
+  "version": "0.1.0",
+  "description": "Your daily browser productivity companion with Pomodoro, Themes, Quick Tasks, and an evolving Virtual Pet.",
+  "action": {
+    "default_popup": "src/popup/index.html",
+    "default_title": "Open TamoNest"
+  },
+  "options_ui": {
+    "page": "src/options/index.html",
+    "open_in_tab": true
+  },
+  "background": {
+    "service_worker": "src/background/index.ts",
+    "type": "module"
+  },
+  "content_scripts": [
+    {
+      "matches": ["http://*/*", "https://*/*"],
+      "js": ["src/content/index.ts"]
+    }
+  ],
+  "permissions": [
+    "storage",
+    "alarms",
+    "notifications",
+    "tabs"
+  ]
+}
