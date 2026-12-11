@@ -17,7 +17,7 @@ const CLEAR_AFTER_ATTR = 'data-tamonest-clear-after';
 const CLEAR_SHADOW_ATTR = 'data-tamonest-clear-shadow';
 
 const PRIORITY_SELECTORS =
-  'header, nav, footer, main, aside, form, [role="banner"], [role="navigation"], [role="search"], [role="dialog"], [role="menu"], [role="listbox"], [aria-modal="true"], ytd-popup-container, tp-yt-iron-dropdown, ytd-multi-page-menu-renderer, .cdk-overlay-container, .cdk-overlay-pane, details[open], .SelectMenu-modal, .dropdown-menu';
+  'header, nav, footer, main, aside, form, [role="banner"], [role="navigation"], [role="search"], [role="dialog"], [role="menu"], [role="listbox"], [aria-modal="true"], ytd-popup-container, tp-yt-iron-dropdown, ytd-multi-page-menu-renderer, .cdk-overlay-container, .cdk-overlay-pane, details[open], .SelectMenu-modal, .dropdown-menu, .artdeco-card, .msg-overlay-list-bubble';
 
 const SKIP_SURFACE_TAGS = new Set([
   'HTML',
@@ -85,10 +85,14 @@ let adoptedSheet: CSSStyleSheet | null = null;
 let lastAppliedCss = '';
 let isThemeActive = false;
 let surfaceObserver: MutationObserver | null = null;
+let headObserver: MutationObserver | null = null;
 let scanTimer: number | null = null;
 let overlayScanTimer: number | null = null;
+let fullRescanTimer: number | null = null;
+let settleTimers: number[] = [];
 let chunkRafId: number | null = null;
 let colorCtx: CanvasRenderingContext2D | null = null;
+let hasLoadListener = false;
 
 const pendingRoots = new Set<Element>();
 const colorParseCache = new Map<string, ParsedColor | null>();
@@ -478,7 +482,7 @@ function scanPriorityContainers(): void {
   priorityNodes.forEach((container) => {
     classifyElement(container, vw, vh);
     const children = container.querySelectorAll('*');
-    const limit = Math.min(children.length, 300);
+    const limit = Math.min(children.length, 400);
     for (let i = 0; i < limit; i++) {
       classifyElement(children[i], vw, vh);
     }
@@ -489,6 +493,47 @@ function scanDocumentFull(): void {
   scanPriorityContainers();
   const allElements = Array.from(document.querySelectorAll('*'));
   scanElementsChunked(allElements, 750);
+}
+
+function scheduleFullRescan(delayMs = 160): void {
+  if (!isThemeActive) return;
+  if (fullRescanTimer !== null) {
+    window.clearTimeout(fullRescanTimer);
+  }
+
+  fullRescanTimer = window.setTimeout(() => {
+    fullRescanTimer = null;
+    if (!isThemeActive) return;
+    scanDocumentFull();
+  }, delayMs);
+}
+
+function clearSettleTimers(): void {
+  for (const id of settleTimers) {
+    window.clearTimeout(id);
+  }
+  settleTimers = [];
+}
+
+/**
+ * LinkedIn / Notion / Reddit jaise late-hydrating SPAs ke liye initial settle passes.
+ * Already-styled elements 1 microsecond mein skip ho jaate hain -> zero lag!
+ */
+function scheduleInitialSettleScans(): void {
+  clearSettleTimers();
+  const delays = [450, 1200, 2500];
+
+  for (const delay of delays) {
+    const id = window.setTimeout(() => {
+      if (!isThemeActive) return;
+      scanDocumentFull();
+    }, delay);
+    settleTimers.push(id);
+  }
+}
+
+function handleWindowLoad(): void {
+  scheduleFullRescan(120);
 }
 
 function clearTamoNestTags(): void {
@@ -535,7 +580,7 @@ function schedulePendingRootScan(): void {
         if (!root.isConnected) continue;
         classifyElement(root, vw, vh);
         const descendants = root.querySelectorAll('*');
-        const limit = Math.min(descendants.length, 500);
+        const limit = Math.min(descendants.length, 1200);
         for (let i = 0; i < limit; i++) {
           classifyElement(descendants[i], vw, vh);
         }
@@ -559,51 +604,105 @@ function handleDocumentInteraction(): void {
 }
 
 function startSurfaceObserver(): void {
-  if (surfaceObserver || !document.body) return;
+  if (!surfaceObserver && document.body) {
+    surfaceObserver = new MutationObserver((mutations) => {
+      let hasChanges = false;
 
-  surfaceObserver = new MutationObserver((mutations) => {
-    let hasChanges = false;
-
-    for (const m of mutations) {
-      if (m.type === 'childList') {
-        m.addedNodes.forEach((node) => {
-          if (node instanceof Element && !isTamoNestInternalHost(node)) {
-            pendingRoots.add(node);
+      for (const m of mutations) {
+        if (m.type === 'childList') {
+          // Expanding parent card containers (0px -> visible cards) ko bhi re-scan karo
+          if (
+            m.addedNodes.length > 0 &&
+            m.target instanceof Element &&
+            !isTamoNestInternalHost(m.target)
+          ) {
+            pendingRoots.add(m.target);
             hasChanges = true;
           }
-        });
-      } else if (
-        m.type === 'attributes' &&
-        m.target instanceof Element &&
-        !isTamoNestInternalHost(m.target)
-      ) {
-        pendingRoots.add(m.target);
-        hasChanges = true;
+
+          m.addedNodes.forEach((node) => {
+            if (node instanceof Element && !isTamoNestInternalHost(node)) {
+              pendingRoots.add(node);
+              hasChanges = true;
+            }
+          });
+        } else if (
+          m.type === 'attributes' &&
+          m.target instanceof Element &&
+          !isTamoNestInternalHost(m.target)
+        ) {
+          pendingRoots.add(m.target);
+          hasChanges = true;
+        }
       }
-    }
 
-    if (hasChanges) {
-      schedulePendingRootScan();
-    }
-  });
+      if (hasChanges) {
+        schedulePendingRootScan();
+      }
+    });
 
-  surfaceObserver.observe(document.body, {
-    childList: true,
-    subtree: true,
-    attributes: true,
-    attributeFilter: ['class', 'style', 'open', 'hidden', 'data-state'],
-  });
+    surfaceObserver.observe(document.body, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ['class', 'style', 'open', 'hidden', 'data-state'],
+    });
 
-  document.addEventListener('click', handleDocumentInteraction, {
-    capture: true,
-    passive: true,
-  });
+    document.addEventListener('click', handleDocumentInteraction, {
+      capture: true,
+      passive: true,
+    });
+  }
+
+  // Late-loaded async CSS bundles (LinkedIn, Facebook, Notion) finish hote hi rescan karo
+  if (!headObserver && document.head) {
+    headObserver = new MutationObserver((mutations) => {
+      let hasNewStylesheet = false;
+
+      for (const m of mutations) {
+        m.addedNodes.forEach((node) => {
+          if (node instanceof HTMLStyleElement && node.id !== STYLE_TAG_ID) {
+            hasNewStylesheet = true;
+          } else if (
+            node instanceof HTMLLinkElement &&
+            node.rel === 'stylesheet'
+          ) {
+            hasNewStylesheet = true;
+            node.addEventListener('load', () => scheduleFullRescan(80), {
+              once: true,
+            });
+          }
+        });
+      }
+
+      if (hasNewStylesheet) {
+        scheduleFullRescan(180);
+      }
+    });
+
+    headObserver.observe(document.head, { childList: true });
+  }
+
+  if (!hasLoadListener && document.readyState !== 'complete') {
+    window.addEventListener('load', handleWindowLoad);
+    hasLoadListener = true;
+  }
 }
 
 function stopSurfaceObserverAndClean(): void {
   if (surfaceObserver) {
     surfaceObserver.disconnect();
     surfaceObserver = null;
+  }
+
+  if (headObserver) {
+    headObserver.disconnect();
+    headObserver = null;
+  }
+
+  if (hasLoadListener) {
+    window.removeEventListener('load', handleWindowLoad);
+    hasLoadListener = false;
   }
 
   document.removeEventListener('click', handleDocumentInteraction, {
@@ -619,6 +718,13 @@ function stopSurfaceObserverAndClean(): void {
     window.clearTimeout(overlayScanTimer);
     overlayScanTimer = null;
   }
+
+  if (fullRescanTimer !== null) {
+    window.clearTimeout(fullRescanTimer);
+    fullRescanTimer = null;
+  }
+
+  clearSettleTimers();
 
   if (chunkRafId !== null) {
     window.cancelAnimationFrame(chunkRafId);
@@ -971,6 +1077,7 @@ export function applyThemeToPage(settings: ThemeSettings): void {
     .SelectMenu-modal,
     .dropdown-menu,
     .Popover-message,
+    .msg-overlay-list-bubble,
     dialog,
     [role="dialog"],
     [role="menu"],
@@ -1134,4 +1241,5 @@ export function applyThemeToPage(settings: ThemeSettings): void {
   applyCssToDocument(nextCss);
   mountThemeArtOverlay(p.pattern, p.accent, p.glowSecondaryHex);
   startSurfaceObserver();
+  scheduleInitialSettleScans();
 }
