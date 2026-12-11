@@ -35,10 +35,7 @@ export async function sendThemeToActiveTab(
   settings: ThemeSettings
 ): Promise<boolean> {
   const tabInfo = await getActiveTabInfo();
-
-  if (!tabInfo || !tabInfo.isSupported) {
-    return false;
-  }
+  if (!tabInfo || !tabInfo.isSupported) return false;
 
   const message: ContentMessage = settings.enabled
     ? { type: 'APPLY_THEME', settings }
@@ -48,7 +45,28 @@ export async function sendThemeToActiveTab(
     await chrome.tabs.sendMessage(tabInfo.tabId, message);
     return true;
   } catch {
-    // Tab extension reload se pehle open tha ya page restricted hai
     return false;
   }
+}
+
+export async function broadcastThemeSyncToAllTabs(
+  excludeTabId?: number
+): Promise<void> {
+  const tabs = await chrome.tabs.query({});
+  const message: ContentMessage = { type: 'SYNC_THEME' };
+
+  await Promise.allSettled(
+    tabs.map(async (tab) => {
+      if (!tab.id || tab.id === excludeTabId || !tab.url) return;
+      if (!tab.url.startsWith('http://') && !tab.url.startsWith('https://')) {
+        return;
+      }
+
+      try {
+        await chrome.tabs.sendMessage(tab.id, message);
+      } catch {
+        // Agar koi tab extension reload se pehle khula ho ya sleep mode mein ho toh quietly skip karo
+      }
+    })
+  );
 }

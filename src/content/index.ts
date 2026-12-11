@@ -39,6 +39,12 @@ chrome.runtime.onMessage.addListener(
       return;
     }
 
+    if (message.type === 'SYNC_THEME') {
+      void syncCurrentPageTheme();
+      sendResponse({ ok: true });
+      return;
+    }
+
     if (message.type === 'PET_REACT') {
       petController?.react(message.message);
       sendResponse({ ok: true });
@@ -65,6 +71,20 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
       const gained = newPet.xp - oldPet.xp;
       petController?.react(`+${gained} XP! 🌟`);
     }
+  }
+});
+
+// Jab user kisi background/sleeping tab par wapas switch kare -> turant latest theme sync karo
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) {
+    void syncCurrentPageTheme();
+  }
+});
+
+// Browser Back/Forward (bfcache) navigation par bhi latest theme rakho
+window.addEventListener('pageshow', (event) => {
+  if (event.persisted) {
+    void syncCurrentPageTheme();
   }
 });
 

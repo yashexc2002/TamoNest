@@ -1,14 +1,23 @@
 import { FONT_PRESETS, FREE_THEMES } from '../shared/constants/themes';
 import { sanitizeHexColor } from '../shared/utils/security';
-import type { ThemeMode, ThemeSettings } from '../shared/types';
+import {
+  mountThemeArtOverlay,
+  removeThemeArtOverlay,
+  THEME_ART_HOST_ID,
+} from './themeArtOverlay';
+import type { ThemeSettings } from '../shared/types';
 
 const STYLE_TAG_ID = 'tamonest-theme-style';
 const SURFACE_ATTR = 'data-tamonest-surface';
 const INK_ATTR = 'data-tamonest-ink';
 const ICON_ATTR = 'data-tamonest-icon';
+const GRADIENT_ATTR = 'data-tamonest-gradient';
+const CLEAR_BEFORE_ATTR = 'data-tamonest-clear-before';
+const CLEAR_AFTER_ATTR = 'data-tamonest-clear-after';
+const CLEAR_SHADOW_ATTR = 'data-tamonest-clear-shadow';
 
-const OVERLAY_SELECTORS =
-  'ytd-popup-container, tp-yt-iron-dropdown, ytd-multi-page-menu-renderer, .cdk-overlay-container, .cdk-overlay-pane, [role="menu"], [role="dialog"], [role="listbox"], [aria-modal="true"], details[open], .SelectMenu-modal, .dropdown-menu';
+const PRIORITY_SELECTORS =
+  'header, nav, footer, main, aside, form, [role="banner"], [role="navigation"], [role="search"], [role="dialog"], [role="menu"], [role="listbox"], [aria-modal="true"], ytd-popup-container, tp-yt-iron-dropdown, ytd-multi-page-menu-renderer, .cdk-overlay-container, .cdk-overlay-pane, details[open], .SelectMenu-modal, .dropdown-menu';
 
 const SKIP_SURFACE_TAGS = new Set([
   'HTML',
@@ -74,11 +83,15 @@ interface ParsedColor {
 
 let adoptedSheet: CSSStyleSheet | null = null;
 let lastAppliedCss = '';
-let activeMode: ThemeMode | null = null;
+let isThemeActive = false;
 let surfaceObserver: MutationObserver | null = null;
 let scanTimer: number | null = null;
 let overlayScanTimer: number | null = null;
+let chunkRafId: number | null = null;
+let colorCtx: CanvasRenderingContext2D | null = null;
+
 const pendingRoots = new Set<Element>();
+const colorParseCache = new Map<string, ParsedColor | null>();
 
 function hexToRgba(hex: string, alpha: number): string {
   const clean = hex.replace('#', '');
@@ -88,25 +101,71 @@ function hexToRgba(hex: string, alpha: number): string {
   return `rgba(${r}, ${g}, ${b}, ${alpha})`;
 }
 
-function parseRgb(color: string): ParsedColor | null {
-  if (!color || color === 'transparent' || color === 'none') return null;
+function parseCssColor(rawColor: string): ParsedColor | null {
+  if (!rawColor || rawColor === 'transparent' || rawColor === 'none') {
+    return null;
+  }
 
-  const match = color.match(
-    /^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*([\d.]+))?\s*\)$/
+  if (colorParseCache.has(rawColor)) {
+    return colorParseCache.get(rawColor) ?? null;
+  }
+
+  if (colorParseCache.size > 500) {
+    colorParseCache.clear();
+  }
+
+  const rgbMatch = rawColor.match(
+    /^rgba?\(\s*([\d.]+)\s*[,\s]\s*([\d.]+)\s*[,\s]\s*([\d.]+)(?:\s*[,/]\s*([\d.]+%?))?\s*\)$/
   );
-  if (!match) return null;
+  if (rgbMatch) {
+    let alpha = 1;
+    if (rgbMatch[4] !== undefined) {
+      alpha = rgbMatch[4].endsWith('%')
+        ? parseFloat(rgbMatch[4]) / 100
+        : parseFloat(rgbMatch[4]);
+    }
+    const parsed: ParsedColor = {
+      r: Math.round(Number(rgbMatch[1])),
+      g: Math.round(Number(rgbMatch[2])),
+      b: Math.round(Number(rgbMatch[3])),
+      a: alpha,
+    };
+    colorParseCache.set(rawColor, parsed);
+    return parsed;
+  }
 
-  return {
-    r: Number(match[1]),
-    g: Number(match[2]),
-    b: Number(match[3]),
-    a: match[4] !== undefined ? Number(match[4]) : 1,
-  };
+  try {
+    if (!colorCtx) {
+      const canvas = document.createElement('canvas');
+      canvas.width = 1;
+      canvas.height = 1;
+      colorCtx = canvas.getContext('2d', { willReadFrequently: true });
+    }
+    if (!colorCtx) return null;
+
+    colorCtx.clearRect(0, 0, 1, 1);
+    colorCtx.fillStyle = 'rgba(0, 0, 0, 0)';
+    colorCtx.fillStyle = rawColor;
+    colorCtx.fillRect(0, 0, 1, 1);
+
+    const data = colorCtx.getImageData(0, 0, 1, 1).data;
+    const parsed: ParsedColor = {
+      r: data[0],
+      g: data[1],
+      b: data[2],
+      a: Number((data[3] / 255).toFixed(3)),
+    };
+    colorParseCache.set(rawColor, parsed);
+    return parsed;
+  } catch {
+    colorParseCache.set(rawColor, null);
+    return null;
+  }
 }
 
 function isNeutralColor(c: ParsedColor): boolean {
   const spread = Math.max(c.r, c.g, c.b) - Math.min(c.r, c.g, c.b);
-  return spread <= 36;
+  return spread <= 38;
 }
 
 function getLuminance(c: ParsedColor): number {
@@ -114,15 +173,67 @@ function getLuminance(c: ParsedColor): number {
 }
 
 function isOpaqueNeutralBg(bgColor: string): boolean {
-  const parsed = parseRgb(bgColor);
-  if (!parsed || parsed.a < 0.12) return false;
+  const parsed = parseCssColor(bgColor);
+  if (!parsed || parsed.a < 0.08) return false;
   return isNeutralColor(parsed);
 }
 
+function isNeutralGradient(bgImage: string): boolean {
+  if (!bgImage || bgImage === 'none' || !bgImage.includes('gradient(')) {
+    return false;
+  }
+  if (bgImage.includes('url(')) return false;
+
+  const colorTokens = bgImage.match(
+    /(?:rgba?|hsla?|oklch|oklab|lab|lch|color)\([^()]*(?:\([^()]*\)[^()]*)*\)|#[0-9a-fA-F]{3,8}\b|\b(?:white|black)\b/gi
+  );
+  if (!colorTokens || colorTokens.length === 0) return false;
+
+  let hasVisibleStop = false;
+  for (const token of colorTokens) {
+    const parsed = parseCssColor(token);
+    if (!parsed || parsed.a < 0.06) continue;
+    hasVisibleStop = true;
+    if (!isNeutralColor(parsed)) {
+      return false;
+    }
+  }
+
+  return hasVisibleStop;
+}
+
+function hasBrightWhiteShadow(boxShadow: string): boolean {
+  if (!boxShadow || boxShadow === 'none') return false;
+
+  const colorTokens = boxShadow.match(
+    /(?:rgba?|hsla?|oklch|oklab|lab|lch|color)\([^()]*(?:\([^()]*\)[^()]*)*\)|#[0-9a-fA-F]{3,8}\b|\bwhite\b/gi
+  );
+  if (!colorTokens) return false;
+
+  for (const token of colorTokens) {
+    const parsed = parseCssColor(token);
+    if (
+      parsed &&
+      parsed.a > 0.18 &&
+      isNeutralColor(parsed) &&
+      getLuminance(parsed) > 195
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isTamoNestInternalHost(el: Element): boolean {
+  return el.id === 'tamonest-pet-host' || el.id === THEME_ART_HOST_ID;
+}
+
 function isInsideProtectedZone(el: Element): boolean {
-  if (el.id === 'tamonest-pet-host') return true;
+  if (isTamoNestInternalHost(el)) return true;
   return Boolean(
-    el.closest('#tamonest-pet-host, .html5-video-player, ytd-thumbnail')
+    el.closest(
+      `#tamonest-pet-host, #${THEME_ART_HOST_ID}, .html5-video-player, ytd-thumbnail`
+    )
   );
 }
 
@@ -134,25 +245,25 @@ function hasColorfulSvgShape(svg: SVGSVGElement): boolean {
 
   for (let i = 0; i < checkLimit; i++) {
     const shapeStyle = window.getComputedStyle(shapes[i]);
-    const fill = parseRgb(shapeStyle.fill);
+    const fill = parseCssColor(shapeStyle.fill);
     if (fill && fill.a > 0.2 && !isNeutralColor(fill)) return true;
 
-    const stroke = parseRgb(shapeStyle.stroke);
+    const stroke = parseCssColor(shapeStyle.stroke);
     if (stroke && stroke.a > 0.2 && !isNeutralColor(stroke)) return true;
   }
 
   return false;
 }
 
-function classifySvgIcon(svg: SVGSVGElement, targetMode: ThemeMode): void {
+function classifySvgIcon(svg: SVGSVGElement): void {
   if (svg.hasAttribute(ICON_ATTR) || isInsideProtectedZone(svg)) return;
 
   const rect = svg.getBoundingClientRect();
   if (
     rect.width < 10 ||
     rect.height < 10 ||
-    rect.width > 40 ||
-    rect.height > 40
+    rect.width > 42 ||
+    rect.height > 42
   ) {
     return;
   }
@@ -160,27 +271,18 @@ function classifySvgIcon(svg: SVGSVGElement, targetMode: ThemeMode): void {
   if (hasColorfulSvgShape(svg)) return;
 
   const style = window.getComputedStyle(svg);
-  const color = parseRgb(style.color);
-  const fill = parseRgb(style.fill);
+  const color = parseCssColor(style.color);
+  const fill = parseCssColor(style.fill);
   const sample = fill && fill.a > 0.2 ? fill : color;
 
   if (!sample || !isNeutralColor(sample)) return;
 
-  const lum = getLuminance(sample);
-  const clashesWithTheme =
-    (targetMode === 'dark' && lum < 145) ||
-    (targetMode === 'light' && lum > 140);
-
-  if (clashesWithTheme) {
+  if (getLuminance(sample) < 150) {
     svg.setAttribute(ICON_ATTR, 'auto');
   }
 }
 
-function classifyTextInk(
-  el: HTMLElement,
-  style: CSSStyleDeclaration,
-  targetMode: ThemeMode
-): void {
+function classifyTextInk(el: HTMLElement, style: CSSStyleDeclaration): void {
   if (el.hasAttribute(INK_ATTR) || SKIP_INK_TAGS.has(el.tagName)) return;
   if (el.closest('pre, code')) return;
 
@@ -193,26 +295,42 @@ function classifyTextInk(
     return;
   }
 
-  const textColor = parseRgb(style.color);
+  const textColor = parseCssColor(style.color);
   if (!textColor || textColor.a < 0.2 || !isNeutralColor(textColor)) return;
 
   const lum = getLuminance(textColor);
-
-  if (targetMode === 'dark' && lum < 150) {
+  if (lum < 155) {
     el.setAttribute(INK_ATTR, lum >= 82 ? 'muted' : 'primary');
-  } else if (targetMode === 'light' && lum > 135) {
-    el.setAttribute(INK_ATTR, lum <= 195 ? 'muted' : 'primary');
   }
 }
 
-function classifyElement(
-  el: Element,
-  vw: number,
-  vh: number,
-  targetMode: ThemeMode
-): void {
+function inspectPseudoMasks(el: HTMLElement): void {
+  for (const pseudo of ['::before', '::after'] as const) {
+    const attr = pseudo === '::before' ? CLEAR_BEFORE_ATTR : CLEAR_AFTER_ATTR;
+    if (el.hasAttribute(attr)) continue;
+
+    const ps = window.getComputedStyle(el, pseudo);
+    if (ps.content !== '""' && ps.content !== "''") continue;
+    if (ps.backgroundImage && ps.backgroundImage.includes('url(')) continue;
+
+    const hasMaskBg =
+      isNeutralGradient(ps.backgroundImage) ||
+      isOpaqueNeutralBg(ps.backgroundColor) ||
+      hasBrightWhiteShadow(ps.boxShadow);
+
+    if (!hasMaskBg) continue;
+
+    const pw = parseFloat(ps.width) || 0;
+    const ph = parseFloat(ps.height) || 0;
+    if (pw >= 80 || ph >= 24) {
+      el.setAttribute(attr, '1');
+    }
+  }
+}
+
+function classifyElement(el: Element, vw: number, vh: number): void {
   if (el instanceof SVGSVGElement) {
-    classifySvgIcon(el, targetMode);
+    classifySvgIcon(el);
     return;
   }
 
@@ -221,12 +339,34 @@ function classifyElement(
 
   const style = window.getComputedStyle(el);
 
-  classifyTextInk(el, style, targetMode);
+  classifyTextInk(el, style);
 
-  if (el.hasAttribute(SURFACE_ATTR) || SKIP_SURFACE_TAGS.has(el.tagName)) {
+  if (SKIP_SURFACE_TAGS.has(el.tagName) || el.closest('svg, pre, code')) {
     return;
   }
-  if (el.closest('svg, pre, code')) return;
+
+  const rect = el.getBoundingClientRect();
+  if (rect.width < 16 || rect.height < 16) return;
+
+  if (rect.width >= 140) {
+    inspectPseudoMasks(el);
+  }
+
+  if (
+    !el.hasAttribute(CLEAR_SHADOW_ATTR) &&
+    hasBrightWhiteShadow(style.boxShadow)
+  ) {
+    el.setAttribute(CLEAR_SHADOW_ATTR, '1');
+  }
+
+  if (
+    !el.hasAttribute(GRADIENT_ATTR) &&
+    isNeutralGradient(style.backgroundImage)
+  ) {
+    el.setAttribute(GRADIENT_ATTR, 'strip');
+  }
+
+  if (el.hasAttribute(SURFACE_ATTR)) return;
 
   if (style.backgroundImage && style.backgroundImage.includes('url(')) {
     return;
@@ -234,21 +374,44 @@ function classifyElement(
 
   if (!isOpaqueNeutralBg(style.backgroundColor)) return;
 
-  const rect = el.getBoundingClientRect();
-  if (rect.width < 16 || rect.height < 16) return;
-
   const role = el.getAttribute('role') ?? '';
   const isModal = el.getAttribute('aria-modal') === 'true';
   const isFixedOrSticky =
     style.position === 'fixed' || style.position === 'sticky';
   const isFloatingRole = FLOATING_ROLES.has(role) || isModal;
 
-  const coversViewport = rect.width >= vw * 0.88 && rect.height >= vh * 0.85;
+  const coversViewport = rect.width >= vw * 0.85 && rect.height >= vh * 0.75;
   const isLargeCanvas =
-    rect.width >= vw * 0.55 && rect.height >= vh * 0.35 && !isFloatingRole;
+    rect.width >= vw * 0.5 && rect.height >= vh * 0.32 && !isFloatingRole;
+
+  const isBottomBackdropBar =
+    rect.width >= vw * 0.48 &&
+    rect.height <= 160 &&
+    rect.bottom >= vh - 32 &&
+    !isModal &&
+    role !== 'dialog' &&
+    role !== 'menu' &&
+    el.tagName !== 'FORM';
+
+  const isTopHeaderBar =
+    (el.tagName === 'HEADER' ||
+      el.tagName === 'NAV' ||
+      role === 'banner' ||
+      (isFixedOrSticky && rect.top <= 20 && rect.height <= 110)) &&
+    rect.width >= vw * 0.35;
 
   if (coversViewport && !isModal && role !== 'dialog') {
     el.setAttribute(SURFACE_ATTR, 'canvas');
+    return;
+  }
+
+  if (isBottomBackdropBar) {
+    el.setAttribute(SURFACE_ATTR, 'canvas');
+    return;
+  }
+
+  if (isTopHeaderBar) {
+    el.setAttribute(SURFACE_ATTR, 'header-glass');
     return;
   }
 
@@ -270,78 +433,128 @@ function classifyElement(
   el.setAttribute(SURFACE_ATTR, 'chip');
 }
 
-function scanSurfaces(
-  targetMode: ThemeMode,
-  root: ParentNode = document,
-  maxNodes = 2500
-): void {
+function scanElementsChunked(elements: Element[], chunkSize = 700): void {
+  if (chunkRafId !== null) {
+    window.cancelAnimationFrame(chunkRafId);
+    chunkRafId = null;
+  }
+
+  const vw = window.innerWidth || 1280;
+  const vh = window.innerHeight || 720;
+  let index = 0;
+
+  const firstEnd = Math.min(elements.length, chunkSize);
+  for (; index < firstEnd; index++) {
+    classifyElement(elements[index], vw, vh);
+  }
+
+  if (index >= elements.length) return;
+
+  const processNextChunk = () => {
+    chunkRafId = null;
+    if (!isThemeActive) return;
+
+    const end = Math.min(elements.length, index + chunkSize);
+    for (; index < end; index++) {
+      const el = elements[index];
+      if (el.isConnected) {
+        classifyElement(el, vw, vh);
+      }
+    }
+
+    if (index < elements.length) {
+      chunkRafId = window.requestAnimationFrame(processNextChunk);
+    }
+  };
+
+  chunkRafId = window.requestAnimationFrame(processNextChunk);
+}
+
+function scanPriorityContainers(): void {
   const vw = window.innerWidth || 1280;
   const vh = window.innerHeight || 720;
 
-  if (root instanceof Element) {
-    classifyElement(root, vw, vh, targetMode);
-  }
-
-  const elements = root.querySelectorAll('*');
-  const limit = Math.min(elements.length, maxNodes);
-
-  for (let i = 0; i < limit; i++) {
-    classifyElement(elements[i], vw, vh, targetMode);
-  }
-}
-
-function scanOverlayContainers(targetMode: ThemeMode): void {
-  const overlays = document.querySelectorAll(OVERLAY_SELECTORS);
-  overlays.forEach((overlay) => {
-    scanSurfaces(targetMode, overlay, 600);
+  const priorityNodes = document.querySelectorAll(PRIORITY_SELECTORS);
+  priorityNodes.forEach((container) => {
+    classifyElement(container, vw, vh);
+    const children = container.querySelectorAll('*');
+    const limit = Math.min(children.length, 300);
+    for (let i = 0; i < limit; i++) {
+      classifyElement(children[i], vw, vh);
+    }
   });
 }
 
+function scanDocumentFull(): void {
+  scanPriorityContainers();
+  const allElements = Array.from(document.querySelectorAll('*'));
+  scanElementsChunked(allElements, 750);
+}
+
 function clearTamoNestTags(): void {
-  document
-    .querySelectorAll(`[${SURFACE_ATTR}], [${INK_ATTR}], [${ICON_ATTR}]`)
-    .forEach((el) => {
-      el.removeAttribute(SURFACE_ATTR);
-      el.removeAttribute(INK_ATTR);
-      el.removeAttribute(ICON_ATTR);
-    });
+  const selector = [
+    `[${SURFACE_ATTR}]`,
+    `[${INK_ATTR}]`,
+    `[${ICON_ATTR}]`,
+    `[${GRADIENT_ATTR}]`,
+    `[${CLEAR_BEFORE_ATTR}]`,
+    `[${CLEAR_AFTER_ATTR}]`,
+    `[${CLEAR_SHADOW_ATTR}]`,
+  ].join(', ');
+
+  document.querySelectorAll(selector).forEach((el) => {
+    el.removeAttribute(SURFACE_ATTR);
+    el.removeAttribute(INK_ATTR);
+    el.removeAttribute(ICON_ATTR);
+    el.removeAttribute(GRADIENT_ATTR);
+    el.removeAttribute(CLEAR_BEFORE_ATTR);
+    el.removeAttribute(CLEAR_AFTER_ATTR);
+    el.removeAttribute(CLEAR_SHADOW_ATTR);
+  });
 }
 
 function schedulePendingRootScan(): void {
-  if (scanTimer !== null || !activeMode) return;
+  if (scanTimer !== null || !isThemeActive) return;
+
   scanTimer = window.setTimeout(() => {
     scanTimer = null;
-    if (!activeMode) {
+    if (!isThemeActive) {
       pendingRoots.clear();
       return;
     }
 
-    const modeSnapshot = activeMode;
     const rootsToScan = Array.from(pendingRoots);
     pendingRoots.clear();
 
     window.requestAnimationFrame(() => {
+      if (!isThemeActive) return;
+      const vw = window.innerWidth || 1280;
+      const vh = window.innerHeight || 720;
+
       for (const root of rootsToScan) {
-        if (root.isConnected) {
-          scanSurfaces(modeSnapshot, root, 800);
+        if (!root.isConnected) continue;
+        classifyElement(root, vw, vh);
+        const descendants = root.querySelectorAll('*');
+        const limit = Math.min(descendants.length, 500);
+        for (let i = 0; i < limit; i++) {
+          classifyElement(descendants[i], vw, vh);
         }
       }
-      scanOverlayContainers(modeSnapshot);
+      scanPriorityContainers();
     });
   }, 140);
 }
 
 function handleDocumentInteraction(): void {
-  if (!activeMode) return;
+  if (!isThemeActive) return;
   if (overlayScanTimer !== null) {
     window.clearTimeout(overlayScanTimer);
   }
 
   overlayScanTimer = window.setTimeout(() => {
     overlayScanTimer = null;
-    if (!activeMode) return;
-    const modeSnapshot = activeMode;
-    window.requestAnimationFrame(() => scanOverlayContainers(modeSnapshot));
+    if (!isThemeActive) return;
+    window.requestAnimationFrame(() => scanPriorityContainers());
   }, 80);
 }
 
@@ -349,18 +562,27 @@ function startSurfaceObserver(): void {
   if (surfaceObserver || !document.body) return;
 
   surfaceObserver = new MutationObserver((mutations) => {
-    let hasNewElements = false;
+    let hasChanges = false;
 
     for (const m of mutations) {
-      m.addedNodes.forEach((node) => {
-        if (node instanceof Element && node.id !== 'tamonest-pet-host') {
-          pendingRoots.add(node);
-          hasNewElements = true;
-        }
-      });
+      if (m.type === 'childList') {
+        m.addedNodes.forEach((node) => {
+          if (node instanceof Element && !isTamoNestInternalHost(node)) {
+            pendingRoots.add(node);
+            hasChanges = true;
+          }
+        });
+      } else if (
+        m.type === 'attributes' &&
+        m.target instanceof Element &&
+        !isTamoNestInternalHost(m.target)
+      ) {
+        pendingRoots.add(m.target);
+        hasChanges = true;
+      }
     }
 
-    if (hasNewElements) {
+    if (hasChanges) {
       schedulePendingRootScan();
     }
   });
@@ -368,6 +590,8 @@ function startSurfaceObserver(): void {
   surfaceObserver.observe(document.body, {
     childList: true,
     subtree: true,
+    attributes: true,
+    attributeFilter: ['class', 'style', 'open', 'hidden', 'data-state'],
   });
 
   document.addEventListener('click', handleDocumentInteraction, {
@@ -396,6 +620,11 @@ function stopSurfaceObserverAndClean(): void {
     overlayScanTimer = null;
   }
 
+  if (chunkRafId !== null) {
+    window.cancelAnimationFrame(chunkRafId);
+    chunkRafId = null;
+  }
+
   pendingRoots.clear();
   clearTamoNestTags();
 }
@@ -418,54 +647,30 @@ function resolveThemePalette(settings: ThemeSettings) {
     FREE_THEMES.find((theme) => theme.id === settings.activeThemeId) ??
     FREE_THEMES[0];
 
-  const mode: ThemeMode = settings.mode === 'light' ? 'light' : 'dark';
   const accent = sanitizeHexColor(settings.customAccent || '', preset.accent);
   const glowPrimary = sanitizeHexColor(preset.glowPrimary, accent);
   const glowSecondary = sanitizeHexColor(preset.glowSecondary, accent);
-
-  const isLight = mode === 'light';
-  const matchesPresetMode = mode === preset.mode;
-
-  const bg = matchesPresetMode
-    ? sanitizeHexColor(preset.background, isLight ? '#f7f1e5' : '#070b1a')
-    : isLight
-      ? '#f5f7fb'
-      : '#090d1a';
-
-  const bg2 = matchesPresetMode
-    ? sanitizeHexColor(
-        preset.backgroundSecondary,
-        isLight ? '#eaeef7' : '#131b34'
-      )
-    : isLight
-      ? '#e7edf8'
-      : '#141d38';
-
-  const text = matchesPresetMode
-    ? sanitizeHexColor(preset.text, isLight ? '#1e293b' : '#f1f5f9')
-    : isLight
-      ? '#1e293b'
-      : '#f1f5f9';
+  const bg = sanitizeHexColor(preset.background, '#070b1a');
+  const bg2 = sanitizeHexColor(preset.backgroundSecondary, '#111834');
+  const text = sanitizeHexColor(preset.text, '#eef2ff');
 
   return {
-    mode,
+    pattern: preset.pattern,
     bg,
     bg2,
     text,
-    textMuted: hexToRgba(text, isLight ? 0.68 : 0.74),
+    textMuted: hexToRgba(text, 0.74),
     accent,
-    glow1: hexToRgba(glowPrimary, isLight ? 0.24 : 0.34),
-    glow2: hexToRgba(glowSecondary, isLight ? 0.18 : 0.26),
-    accentSoft: hexToRgba(accent, isLight ? 0.16 : 0.22),
-    glass: isLight ? 'rgba(255, 252, 246, 0.68)' : hexToRgba(bg2, 0.52),
-    glassStrong: isLight ? 'rgba(255, 252, 246, 0.90)' : hexToRgba(bg, 0.88),
-    chip: isLight ? 'rgba(255, 252, 246, 0.54)' : hexToRgba(bg2, 0.66),
-    glassBorder: isLight
-      ? 'rgba(41, 37, 36, 0.15)'
-      : hexToRgba(accent, 0.28),
-    subtleBorder: isLight
-      ? 'rgba(41, 37, 36, 0.10)'
-      : 'rgba(255, 255, 255, 0.11)',
+    glowSecondaryHex: glowSecondary,
+    glow1: hexToRgba(glowPrimary, 0.34),
+    glow2: hexToRgba(glowSecondary, 0.26),
+    accentSoft: hexToRgba(accent, 0.22),
+    glass: hexToRgba(bg2, 0.5),
+    headerGlass: hexToRgba(bg, 0.62),
+    glassStrong: hexToRgba(bg, 0.88),
+    chip: hexToRgba(bg2, 0.64),
+    glassBorder: hexToRgba(accent, 0.28),
+    subtleBorder: 'rgba(255, 255, 255, 0.11)',
   };
 }
 
@@ -492,7 +697,7 @@ function applyCssToDocument(cssText: string): void {
       lastAppliedCss = cssText;
       return;
     } catch {
-      // Fallback neeche chalega
+      // Fallback below
     }
   }
 
@@ -509,7 +714,8 @@ function applyCssToDocument(cssText: string): void {
 
 export function removeThemeFromPage(): void {
   lastAppliedCss = '';
-  activeMode = null;
+  isThemeActive = false;
+  removeThemeArtOverlay();
   stopSurfaceObserverAndClean();
   detachStylesOnly();
 }
@@ -521,6 +727,7 @@ export function applyThemeToPage(settings: ThemeSettings): void {
   }
 
   const p = resolveThemePalette(settings);
+
   const selectedFont = FONT_PRESETS.find(
     (font) => font.id === (settings.fontFamily ?? 'default')
   );
@@ -528,34 +735,39 @@ export function applyThemeToPage(settings: ThemeSettings): void {
   const fontCss =
     selectedFont && selectedFont.stack
       ? `
-    /* 9. Custom Website Typography (Safely skips icon fonts & code blocks) */
+    /* Custom Website Typography (Preserves Icon Fonts & Code Blocks!) */
     body,
     h1, h2, h3, h4, h5, h6,
     p, li, a, td, th, blockquote, label,
-    input, textarea, select, button,
+    input, textarea, select,
+    button:not([class*="icon"]):not([class*="symbol"]),
     yt-formatted-string {
       font-family: ${selectedFont.stack} !important;
       ${selectedFont.id === 'readable' ? 'letter-spacing: 0.025em !important; line-height: 1.65 !important;' : ''}
     }
 
-    /* Protect Material Icons, Google Symbols, FontAwesome & Code */
     .material-icons,
     .material-symbols-outlined,
     .material-symbols-rounded,
+    .material-symbols-sharp,
     .google-symbols,
-    [class*="icon"],
-    [class*="fa-"],
+    mat-icon {
+      font-family: 'Google Symbols', 'Material Symbols Outlined', 'Material Symbols Rounded', 'Material Icons' !important;
+    }
+
     code, pre, kbd, samp {
-      font-family: revert !important;
+      font-family: 'Cascadia Code', Consolas, 'Courier New', monospace !important;
     }
   `
       : '';
 
   const nextCss = `
-    /* 1. Universal Native Variable Bridge (Light & Dark Mode Sites) */
+    /* 1. Universal Native CSS Variable Bridge */
     :root,
     html,
     body,
+    html.dark,
+    html.light,
     html[dark],
     html:not([dark]),
     html[data-color-mode],
@@ -578,10 +790,26 @@ export function applyThemeToPage(settings: ThemeSettings): void {
       --tamonest-glow-1: ${p.glow1};
       --tamonest-glow-2: ${p.glow2};
       --tamonest-glass: ${p.glass};
+      --tamonest-header-glass: ${p.headerGlass};
       --tamonest-glass-strong: ${p.glassStrong};
       --tamonest-chip: ${p.chip};
       --tamonest-border: ${p.glassBorder};
       --tamonest-subtle-border: ${p.subtleBorder};
+
+      /* ChatGPT / OpenAI */
+      --main-surface-primary: transparent !important;
+      --main-surface-secondary: ${p.glass} !important;
+      --main-surface-tertiary: ${p.glassStrong} !important;
+      --main-surface-background: transparent !important;
+      --sidebar-surface-primary: ${p.glass} !important;
+      --sidebar-surface-secondary: ${p.chip} !important;
+      --composer-surface: ${p.glassStrong} !important;
+      --bg-primary: transparent !important;
+      --bg-secondary: ${p.glass} !important;
+      --bg-elevated-primary: ${p.glassStrong} !important;
+      --bg-elevated-secondary: ${p.glass} !important;
+      --text-primary: ${p.text} !important;
+      --text-secondary: ${p.textMuted} !important;
 
       /* Gemini & Angular Material 3 */
       --gem-sys-color--surface: transparent !important;
@@ -607,20 +835,21 @@ export function applyThemeToPage(settings: ThemeSettings): void {
       --mat-sidenav-content-background-color: transparent !important;
       --mat-sidenav-container-text-color: ${p.text} !important;
 
-      /* ChatGPT / OpenAI */
-      --main-surface-primary: transparent !important;
-      --main-surface-secondary: ${p.glass} !important;
-      --main-surface-tertiary: ${p.glassStrong} !important;
-      --sidebar-surface-primary: ${p.glass} !important;
-      --text-primary: ${p.text} !important;
-      --text-secondary: ${p.textMuted} !important;
+      /* LinkedIn */
+      --color-background-canvas: transparent !important;
+      --color-background-canvas-tint: transparent !important;
+      --color-background-container: ${p.glass} !important;
+      --color-background-container-tint: ${p.chip} !important;
+      --color-text: ${p.text} !important;
+      --color-text-low-emphasis: ${p.textMuted} !important;
+      --color-border-faint: ${p.subtleBorder} !important;
 
       /* Google Search */
       --xhUGwc: transparent !important;
       --COJube: transparent !important;
       --mXRZqc: transparent !important;
 
-      /* YouTube (Light & Dark Mode) */
+      /* YouTube */
       --yt-spec-base-background: transparent !important;
       --yt-spec-general-background-a: transparent !important;
       --yt-spec-general-background-b: transparent !important;
@@ -654,7 +883,7 @@ export function applyThemeToPage(settings: ThemeSettings): void {
       --bgColor-default: transparent !important;
       --bgColor-muted: ${p.glass} !important;
       --bgColor-inset: ${p.glass} !important;
-      --page-header-bgColor: ${p.glassStrong} !important;
+      --page-header-bgColor: ${p.headerGlass} !important;
       --overlay-bgColor: ${p.glassStrong} !important;
       --control-bgColor-rest: ${p.chip} !important;
       --control-bgColor-hover: ${p.accentSoft} !important;
@@ -665,16 +894,16 @@ export function applyThemeToPage(settings: ThemeSettings): void {
       --color-canvas-default: transparent !important;
       --color-canvas-subtle: ${p.glass} !important;
       --color-canvas-inset: ${p.glass} !important;
-      --color-header-bg: ${p.glassStrong} !important;
+      --color-header-bg: ${p.headerGlass} !important;
       --color-fg-default: ${p.text} !important;
       --color-fg-muted: ${p.textMuted} !important;
       --color-accent-fg: ${p.accent} !important;
       --color-border-default: ${p.subtleBorder} !important;
 
-      color-scheme: ${p.mode};
+      color-scheme: dark;
     }
 
-    /* 2. Silky Full-Viewport Blurred Aurora Mesh Backdrop */
+    /* 2. Silky Full-Viewport Aurora Backdrop */
     html {
       background-color: var(--tamonest-bg) !important;
       background-image:
@@ -700,12 +929,34 @@ export function applyThemeToPage(settings: ThemeSettings): void {
     ytd-browse,
     ytd-search,
     ytd-watch-flexy,
-    .application-main {
+    .application-main,
+    .scaffold-layout {
       background-color: transparent !important;
       color: var(--tamonest-text) !important;
     }
 
-    /* 3. Frosted Glass Dropdowns, Menus & Popovers */
+    /* 3. Neutral Gradient Fade, Pseudo-Mask & White-Shadow Cleaners */
+    [${GRADIENT_ATTR}="strip"] {
+      background-image: none !important;
+    }
+
+    [${CLEAR_BEFORE_ATTR}="1"]::before {
+      background-color: transparent !important;
+      background-image: none !important;
+      box-shadow: none !important;
+    }
+
+    [${CLEAR_AFTER_ATTR}="1"]::after {
+      background-color: transparent !important;
+      background-image: none !important;
+      box-shadow: none !important;
+    }
+
+    [${CLEAR_SHADOW_ATTR}="1"] {
+      box-shadow: none !important;
+    }
+
+    /* 4. Frosted Glass Dropdowns, Menus & Popovers */
     tp-yt-iron-dropdown #contentWrapper,
     ytd-multi-page-menu-renderer,
     ytd-multi-page-menu-renderer #header,
@@ -747,10 +998,18 @@ export function applyThemeToPage(settings: ThemeSettings): void {
       color: var(--tamonest-text) !important;
     }
 
-    /* 4. Smart Surface Layers (Zero layout shift -> structure never breaks) */
+    /* 5. Smart Surface Layers */
     [${SURFACE_ATTR}="canvas"] {
       background-color: transparent !important;
       background-image: none !important;
+    }
+
+    [${SURFACE_ATTR}="header-glass"] {
+      background-color: var(--tamonest-header-glass) !important;
+      background-image: none !important;
+      backdrop-filter: blur(18px) saturate(155%) !important;
+      -webkit-backdrop-filter: blur(18px) saturate(155%) !important;
+      border-color: var(--tamonest-subtle-border) !important;
     }
 
     [${SURFACE_ATTR}="glass"] {
@@ -770,7 +1029,7 @@ export function applyThemeToPage(settings: ThemeSettings): void {
       border-color: var(--tamonest-subtle-border) !important;
     }
 
-    /* 5. Smart Auto-Contrast Text & Monochrome Icons */
+    /* 6. Smart Auto-Contrast Text & Monochrome Icons */
     [${INK_ATTR}="primary"] {
       color: var(--tamonest-text) !important;
     }
@@ -795,7 +1054,7 @@ export function applyThemeToPage(settings: ThemeSettings): void {
       stroke: currentColor !important;
     }
 
-    /* 6. Frosted Search Bars & Prompt Boxes */
+    /* 7. Frosted Search Bars & Prompt Boxes */
     [role="search"],
     yt-searchbox,
     .ytSearchboxComponentInputBox,
@@ -814,7 +1073,8 @@ export function applyThemeToPage(settings: ThemeSettings): void {
     yt-searchbox input,
     .ytSearchboxComponentInput,
     .input-area-container textarea,
-    rich-textarea .ql-editor {
+    rich-textarea .ql-editor,
+    #prompt-textarea {
       background: transparent !important;
       border-color: transparent !important;
       box-shadow: none !important;
@@ -826,7 +1086,7 @@ export function applyThemeToPage(settings: ThemeSettings): void {
       color: var(--tamonest-text-muted) !important;
     }
 
-    /* 7. Crisp Typography & Links */
+    /* 8. Crisp Typography & Links */
     h1, h2, h3, h4, h5, h6, p, li, dt, dd, blockquote, td, th, label, yt-formatted-string {
       color: var(--tamonest-text) !important;
     }
@@ -847,7 +1107,7 @@ export function applyThemeToPage(settings: ThemeSettings): void {
       -webkit-backdrop-filter: none !important;
     }
 
-    /* 8. Matching Sleek Scrollbar */
+    /* 9. Matching Sleek Scrollbar */
     ::-webkit-scrollbar {
       width: 10px;
       height: 10px;
@@ -869,16 +1129,9 @@ export function applyThemeToPage(settings: ThemeSettings): void {
     ${fontCss}
   `;
 
-  const modeChanged = activeMode !== p.mode;
-  if (modeChanged) {
-    detachStylesOnly();
-    clearTamoNestTags();
-    lastAppliedCss = '';
-    activeMode = p.mode;
-  }
-
-  scanSurfaces(p.mode, document);
-  scanOverlayContainers(p.mode);
+  isThemeActive = true;
+  scanDocumentFull();
   applyCssToDocument(nextCss);
+  mountThemeArtOverlay(p.pattern, p.accent, p.glowSecondaryHex);
   startSurfaceObserver();
 }

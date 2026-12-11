@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   Moon,
-  Sun,
   Power,
   Globe,
   Lock,
@@ -9,6 +8,7 @@ import {
   Trash2,
   Check,
   Type,
+  Crown,
 } from 'lucide-react';
 import { FONT_PRESETS, FREE_THEMES } from '../../shared/constants/themes';
 import { PLAN_LIMITS, type PlanTier } from '../../shared/config/planLimits';
@@ -17,10 +17,13 @@ import {
   getStorageValue,
   setStorageValue,
 } from '../../shared/storage/storage';
-import { getActiveTabInfo, sendThemeToActiveTab } from '../../shared/utils/tabs';
+import {
+  broadcastThemeSyncToAllTabs,
+  getActiveTabInfo,
+  sendThemeToActiveTab,
+} from '../../shared/utils/tabs';
 import type {
   FontPresetId,
-  ThemeMode,
   ThemePreset,
   ThemeSettings,
   WebsiteProfiles,
@@ -38,6 +41,7 @@ export default function ThemeStudio({ plan = 'free' }: ThemeStudioProps) {
   );
   const [websiteProfiles, setWebsiteProfiles] = useState<WebsiteProfiles>({});
   const [currentSite, setCurrentSite] = useState<string>('Detecting site...');
+  const [activeTabId, setActiveTabId] = useState<number | undefined>(undefined);
   const [isSiteSupported, setIsSiteSupported] = useState<boolean>(true);
   const [statusNote, setStatusNote] = useState<string>('');
 
@@ -68,9 +72,10 @@ export default function ThemeStudio({ plan = 'free' }: ThemeStudioProps) {
       if (!isMounted) return;
 
       setWebsiteProfiles(savedProfiles);
+      setActiveTabId(tabInfo?.tabId);
 
       if (!tabInfo || !tabInfo.isSupported) {
-        setCurrentSite('Browser internal page');
+        setCurrentSite('All open tabs (Global)');
         setIsSiteSupported(false);
         setSettings(globalTheme);
         return;
@@ -112,14 +117,19 @@ export default function ThemeStudio({ plan = 'free' }: ThemeStudioProps) {
       await setStorageValue('themeSettings', nextSettings);
     }
 
-    if (!isSiteSupported) return;
-
-    const applied = await sendThemeToActiveTab(nextSettings);
-    if (!applied) {
-      setStatusNote('Refresh this tab once so TamoNest can style it.');
+    if (isSiteSupported) {
+      const applied = await sendThemeToActiveTab(nextSettings);
+      if (!applied) {
+        setStatusNote('Refresh this tab once so TamoNest can style it.');
+      } else {
+        setStatusNote('');
+      }
     } else {
       setStatusNote('');
     }
+
+    // Baaki saare open web tabs ko bhi turant sync signal bhejo
+    void broadcastThemeSyncToAllTabs(isSiteSupported ? activeTabId : undefined);
   };
 
   const updateAndApply = async (nextSettings: ThemeSettings) => {
@@ -131,23 +141,24 @@ export default function ThemeStudio({ plan = 'free' }: ThemeStudioProps) {
   const handleToggleEnabled = () => {
     void updateAndApply({
       ...settings,
+      mode: 'dark',
       enabled: !settings.enabled,
     });
   };
 
-  const handleModeChange = (nextMode: ThemeMode) => {
-    void updateAndApply({
-      ...settings,
-      mode: nextMode,
-    });
-  };
-
   const handleSelectTheme = (theme: ThemePreset) => {
+    if (theme.isPro && !isPro) {
+      setStatusNote(
+        `${theme.name} is a Pro theme. Sign in with a Pro account in Settings to unlock.`
+      );
+      return;
+    }
+
     void updateAndApply({
       ...settings,
       enabled: true,
       activeThemeId: theme.id,
-      mode: theme.mode,
+      mode: 'dark',
       customAccent: theme.accent,
     });
   };
@@ -155,6 +166,7 @@ export default function ThemeStudio({ plan = 'free' }: ThemeStudioProps) {
   const handleAccentChange = (nextAccent: string) => {
     const nextSettings: ThemeSettings = {
       ...settings,
+      mode: 'dark',
       customAccent: nextAccent,
     };
 
@@ -168,8 +180,12 @@ export default function ThemeStudio({ plan = 'free' }: ThemeStudioProps) {
   };
 
   const handleFontChange = (nextFont: FontPresetId) => {
+    const chosen = FONT_PRESETS.find((f) => f.id === nextFont);
+    if (chosen?.isPro && !isPro) return;
+
     void updateAndApply({
       ...settings,
+      mode: 'dark',
       fontFamily: nextFont,
     });
   };
@@ -186,6 +202,7 @@ export default function ThemeStudio({ plan = 'free' }: ThemeStudioProps) {
     setWebsiteProfiles(nextProfiles);
     await setStorageValue('websiteProfiles', nextProfiles);
     await sendThemeToActiveTab(settings);
+    void broadcastThemeSyncToAllTabs(activeTabId);
   };
 
   const handleRemoveSiteProfile = async () => {
@@ -201,6 +218,7 @@ export default function ThemeStudio({ plan = 'free' }: ThemeStudioProps) {
     const globalTheme = await getStorageValue('themeSettings');
     setSettings(globalTheme);
     await sendThemeToActiveTab(globalTheme);
+    void broadcastThemeSyncToAllTabs(activeTabId);
   };
 
   return (
@@ -217,7 +235,7 @@ export default function ThemeStudio({ plan = 'free' }: ThemeStudioProps) {
             <button
               type="button"
               onClick={() => void handleRemoveSiteProfile()}
-              title="Remove saved profile for this site"
+              title="Remove saved profile so this site syncs globally"
               className="flex shrink-0 items-center gap-1 rounded-md bg-rose-500/15 px-2 py-1 text-[10px] font-semibold text-rose-300 transition hover:bg-rose-500/25"
             >
               <Trash2 className="h-3 w-3" />
@@ -228,7 +246,7 @@ export default function ThemeStudio({ plan = 'free' }: ThemeStudioProps) {
               type="button"
               disabled={isProfileLimitReached}
               onClick={() => void handleSaveSiteProfile()}
-              title="Save current theme specifically for this website"
+              title="Lock a separate theme just for this website"
               className="flex shrink-0 items-center gap-1 rounded-md bg-indigo-500/20 px-2 py-1 text-[10px] font-semibold text-indigo-300 transition hover:bg-indigo-500/30 disabled:cursor-not-allowed disabled:opacity-40"
             >
               <Bookmark className="h-3 w-3" />
@@ -236,19 +254,18 @@ export default function ThemeStudio({ plan = 'free' }: ThemeStudioProps) {
             </button>
           )
         ) : (
-          <span className="shrink-0 rounded bg-slate-800 px-1.5 py-0.5 text-[10px] font-semibold text-slate-400">
-            Unsupported
+          <span className="shrink-0 rounded bg-indigo-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-300">
+            Global Sync
           </span>
         )}
       </div>
 
-      {/* Master Toggle + Dark/Light Mode */}
+      {/* Master Toggle + Dark Mode Indicator */}
       <div className="flex items-center justify-between rounded-xl border border-slate-800 bg-slate-900/60 px-3 py-2.5">
         <button
           type="button"
-          disabled={!isSiteSupported}
           onClick={handleToggleEnabled}
-          className={`flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition disabled:cursor-not-allowed disabled:opacity-40 ${
+          className={`flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition ${
             settings.enabled
               ? 'bg-emerald-500/20 text-emerald-300'
               : 'bg-slate-800 text-slate-400'
@@ -258,37 +275,13 @@ export default function ThemeStudio({ plan = 'free' }: ThemeStudioProps) {
           {settings.enabled ? 'Theme ON' : 'Theme OFF'}
         </button>
 
-        <div className="flex items-center gap-1 rounded-lg bg-slate-950 p-1">
-          <button
-            type="button"
-            disabled={!isSiteSupported || !settings.enabled}
-            onClick={() => handleModeChange('dark')}
-            className={`flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium transition disabled:cursor-not-allowed disabled:opacity-40 ${
-              settings.mode === 'dark'
-                ? 'bg-indigo-600 text-white'
-                : 'text-slate-400 hover:text-slate-200'
-            }`}
-          >
-            <Moon className="h-3 w-3" />
-            Dark
-          </button>
-          <button
-            type="button"
-            disabled={!isSiteSupported || !settings.enabled}
-            onClick={() => handleModeChange('light')}
-            className={`flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium transition disabled:cursor-not-allowed disabled:opacity-40 ${
-              settings.mode === 'light'
-                ? 'bg-amber-500 text-slate-950'
-                : 'text-slate-400 hover:text-slate-200'
-            }`}
-          >
-            <Sun className="h-3 w-3" />
-            Light
-          </button>
-        </div>
+        <span className="flex items-center gap-1.5 rounded-lg border border-indigo-500/30 bg-indigo-500/15 px-2.5 py-1 text-[11px] font-medium text-indigo-300">
+          <Moon className="h-3 w-3" />
+          {hasProfileForCurrentSite ? 'This Site Only' : 'Syncs All Tabs'}
+        </span>
       </div>
 
-      {/* Refresh Hint if Content Script not connected */}
+      {/* Status / Pro Lock Notice */}
       {statusNote && (
         <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-[11px] text-amber-300">
           {statusNote}
@@ -300,35 +293,35 @@ export default function ThemeStudio({ plan = 'free' }: ThemeStudioProps) {
         <div className="flex items-center gap-1.5 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-[11px] text-amber-300">
           <Lock className="h-3 w-3 shrink-0" />
           <span>
-            Free limit: 3 website profiles reached. Upgrade to Premium for
+            Free limit: 3 website profiles reached. Upgrade to Pro for
             unlimited site profiles.
           </span>
         </div>
       )}
 
-      {/* 6 Redesigned Glass & Aurora Themes Grid */}
+      {/* 6 Glass Themes Grid */}
       <div>
         <div className="mb-1.5 flex items-center justify-between">
           <span className="text-xs font-semibold text-slate-300">
             Glass Themes ({FREE_THEMES.length})
           </span>
           <span className="text-[11px] text-slate-500">
-            {hasProfileForCurrentSite ? 'Site Profile' : 'Global'} •{' '}
+            {hasProfileForCurrentSite ? 'Site Profile' : 'All Tabs'} •{' '}
             {activeTheme.name}
           </span>
         </div>
 
         <div className="grid grid-cols-2 gap-2">
           {FREE_THEMES.map((theme) => {
+            const locked = theme.isPro && !isPro;
             const isSelected =
               theme.id === settings.activeThemeId && settings.enabled;
             return (
               <button
                 key={theme.id}
                 type="button"
-                disabled={!isSiteSupported}
                 onClick={() => handleSelectTheme(theme)}
-                className={`group relative flex flex-col gap-1.5 overflow-hidden rounded-xl border p-2 text-left transition disabled:cursor-not-allowed disabled:opacity-40 ${
+                className={`group relative flex flex-col gap-1.5 overflow-hidden rounded-xl border p-2 text-left transition ${
                   isSelected
                     ? 'border-indigo-400 bg-slate-800/90 ring-1 ring-indigo-400/50'
                     : 'border-slate-800 bg-slate-900/50 hover:border-slate-700'
@@ -340,19 +333,20 @@ export default function ThemeStudio({ plan = 'free' }: ThemeStudioProps) {
                     background: `radial-gradient(circle at 20% 25%, ${theme.glowPrimary}66 0%, transparent 60%), radial-gradient(circle at 85% 80%, ${theme.glowSecondary}55 0%, transparent 60%), linear-gradient(135deg, ${theme.background}, ${theme.backgroundSecondary})`,
                   }}
                 >
-                  <span
-                    className="h-3.5 w-10 rounded-md border border-white/20 backdrop-blur-sm"
-                    style={{
-                      backgroundColor:
-                        theme.mode === 'light'
-                          ? 'rgba(255,255,255,0.65)'
-                          : 'rgba(255,255,255,0.12)',
-                    }}
-                  />
-                  <span
-                    className="h-3.5 w-3.5 rounded-full shadow-sm ring-2 ring-white/20"
-                    style={{ backgroundColor: theme.accent }}
-                  />
+                  <span className="h-3.5 w-10 rounded-md border border-white/20 bg-white/10 backdrop-blur-sm" />
+
+                  <div className="flex items-center gap-1">
+                    {theme.isPro && (
+                      <span className="flex items-center gap-0.5 rounded bg-amber-500/25 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider text-amber-200">
+                        <Crown className="h-2.5 w-2.5" />
+                        Pro
+                      </span>
+                    )}
+                    <span
+                      className="h-3.5 w-3.5 rounded-full shadow-sm ring-2 ring-white/20"
+                      style={{ backgroundColor: theme.accent }}
+                    />
+                  </div>
                 </div>
 
                 <div className="flex items-center justify-between px-0.5">
@@ -364,10 +358,14 @@ export default function ThemeStudio({ plan = 'free' }: ThemeStudioProps) {
                       {theme.tagline}
                     </p>
                   </div>
-                  {isSelected && (
-                    <span className="flex h-4 w-4 items-center justify-center rounded-full bg-indigo-500 text-white">
-                      <Check className="h-2.5 w-2.5" />
-                    </span>
+                  {locked ? (
+                    <Lock className="h-3 w-3 text-amber-300" />
+                  ) : (
+                    isSelected && (
+                      <span className="flex h-4 w-4 items-center justify-center rounded-full bg-indigo-500 text-white">
+                        <Check className="h-2.5 w-2.5" />
+                      </span>
+                    )
                   )}
                 </div>
               </button>
@@ -389,7 +387,7 @@ export default function ThemeStudio({ plan = 'free' }: ThemeStudioProps) {
         <input
           type="color"
           value={settings.customAccent}
-          disabled={!isSiteSupported || !settings.enabled}
+          disabled={!settings.enabled}
           onChange={(e) => handleAccentChange(e.target.value)}
           className="h-6 w-8 cursor-pointer rounded border border-slate-700 bg-transparent disabled:cursor-not-allowed disabled:opacity-40"
         />
@@ -404,7 +402,7 @@ export default function ThemeStudio({ plan = 'free' }: ThemeStudioProps) {
         <select
           aria-label="Website font"
           value={settings.fontFamily ?? 'default'}
-          disabled={!isSiteSupported || !settings.enabled}
+          disabled={!settings.enabled}
           onChange={(e) => handleFontChange(e.target.value as FontPresetId)}
           className="rounded-lg border border-slate-700 bg-slate-950 px-2 py-1 text-[11px] text-slate-100 outline-none focus:border-indigo-500 disabled:cursor-not-allowed disabled:opacity-40"
         >
@@ -429,7 +427,7 @@ export default function ThemeStudio({ plan = 'free' }: ThemeStudioProps) {
             {maxProfiles === Infinity ? '∞' : maxProfiles}
           </strong>
         </span>
-        <span className="text-slate-400">Per-site font & theme saved</span>
+        <span className="text-slate-400">Save Site to lock per-domain</span>
       </div>
     </div>
   );

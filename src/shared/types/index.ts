@@ -20,11 +20,19 @@ export interface PomodoroState {
 
 export type ThemeMode = 'dark' | 'light';
 
+export type ThemePatternId =
+  | 'stars'
+  | 'leaves'
+  | 'cyber'
+  | 'web'
+  | 'reactor'
+  | 'gadget';
+
 export type FontPresetId =
   | 'default'
+  | 'mono'
   | 'modern'
   | 'serif'
-  | 'mono'
   | 'rounded'
   | 'readable';
 
@@ -40,6 +48,8 @@ export interface ThemePreset {
   name: string;
   tagline: string;
   mode: ThemeMode;
+  isPro: boolean;
+  pattern: ThemePatternId;
   background: string;
   backgroundSecondary: string;
   glowPrimary: string;
@@ -125,4 +135,5 @@ export interface BackgroundResponse {
 export type ContentMessage =
   | { type: 'APPLY_THEME'; settings: ThemeSettings }
   | { type: 'REMOVE_THEME' }
+  | { type: 'SYNC_THEME' }
   | { type: 'PET_REACT'; message: string };
