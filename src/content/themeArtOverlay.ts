@@ -4,6 +4,7 @@ import type { ThemePatternId } from '../shared/types';
 export const THEME_ART_HOST_ID = 'tamonest-theme-art-host';
 
 let lastRenderedKey = '';
+let visibilityHandler: (() => void) | null = null;
 
 function buildPatternMarkup(
   pattern: ThemePatternId,
@@ -50,7 +51,7 @@ function buildPatternMarkup(
   if (pattern === 'reactor') {
     return `
       <!-- Top-Right Glowing Arc Reactor HUD -->
-      <svg class="corner tr reactor-spin" viewBox="0 0 260 260" fill="none">
+      <svg class="corner tr reactor-pulse" viewBox="0 0 260 260" fill="none">
         <g stroke="${primary}" stroke-linecap="round">
           <circle cx="155" cy="105" r="88" stroke-width="1.4" stroke-dasharray="14 8"/>
           <circle cx="155" cy="105" r="72" stroke-width="2.6" stroke-dasharray="22 12"/>
@@ -81,13 +82,10 @@ function buildPatternMarkup(
       <!-- Top-Right Clouds & Bamboo-Copter -->
       <svg class="corner tr float-slow" viewBox="0 0 260 220" fill="none">
         <g stroke="${primary}" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-          <!-- Floating Cloud -->
           <path d="M115 74 Q126 54 148 60 Q168 46 188 62 Q208 62 212 80 Q212 96 192 96 H120 Q104 96 106 82 Q108 75 115 74 Z"/>
-          <!-- Bamboo-Copter -->
           <line x1="158" y1="120" x2="158" y2="150" stroke="${secondary}" stroke-width="2"/>
           <ellipse cx="158" cy="120" rx="34" ry="5.5" stroke="${secondary}" stroke-width="2"/>
           <path d="M144 150 H172 A14 14 0 0 1 144 150 Z" stroke="${secondary}"/>
-          <!-- Sparkle Stars -->
           <path d="M222 126 L225 134 L233 137 L225 140 L222 148 L219 140 L211 137 L219 134 Z" fill="${secondary}" stroke="none"/>
           <circle cx="96" cy="126" r="3" fill="${primary}" stroke="none"/>
         </g>
@@ -96,10 +94,8 @@ function buildPatternMarkup(
       <!-- Bottom-Left 4D Pocket & Golden Collar Bell -->
       <svg class="corner bl" viewBox="0 0 240 220" fill="none">
         <g stroke="${primary}" stroke-width="1.6" stroke-linecap="round">
-          <!-- 4D Pocket Outline -->
           <circle cx="88" cy="148" r="56" stroke-dasharray="8 6"/>
           <path d="M46 144 H130 A42 42 0 0 1 46 144 Z" stroke-width="2"/>
-          <!-- Iconic Collar Bell -->
           <circle cx="170" cy="166" r="22" stroke="${secondary}" stroke-width="2"/>
           <line x1="149" y1="160" x2="191" y2="160" stroke="${secondary}" stroke-width="1.8"/>
           <line x1="149" y1="164" x2="191" y2="164" stroke="${secondary}" stroke-width="1.2"/>
@@ -169,7 +165,6 @@ function buildPatternMarkup(
     `;
   }
 
-  // Default: 'stars' (Midnight — Crescent Moon & Constellations)
   return `
     <!-- Top-Right Crescent Moon & Constellation -->
     <svg class="corner tr float-slow" viewBox="0 0 260 240" fill="none">
@@ -200,6 +195,10 @@ function buildPatternMarkup(
 
 export function removeThemeArtOverlay(): void {
   lastRenderedKey = '';
+  if (visibilityHandler) {
+    document.removeEventListener('visibilitychange', visibilityHandler);
+    visibilityHandler = null;
+  }
   const existing = document.getElementById(THEME_ART_HOST_ID);
   if (existing) {
     existing.remove();
@@ -213,7 +212,7 @@ export function mountThemeArtOverlay(
 ): void {
   const safePrimary = sanitizeHexColor(primaryHex, '#818cf8');
   const safeSecondary = sanitizeHexColor(secondaryHex, safePrimary);
-  const nextKey = `${pattern}|${safePrimary}|${safeSecondary}`;
+  const nextKey = `${pattern}|${safePrimary}\vert{}${safeSecondary}`;
 
   let host = document.getElementById(THEME_ART_HOST_ID);
   if (host && lastRenderedKey === nextKey) return;
@@ -227,7 +226,7 @@ export function mountThemeArtOverlay(
     host.style.pointerEvents = 'none';
     host.style.zIndex = '2147483645';
     host.style.overflow = 'hidden';
-    host.style.mixBlendMode = 'screen';
+    host.style.contain = 'strict';
     (document.documentElement || document.body).appendChild(host);
   }
 
@@ -246,54 +245,71 @@ export function mountThemeArtOverlay(
         inset: 0;
         pointer-events: none;
         overflow: hidden;
+        contain: strict;
+      }
+
+      .art-layer.paused .corner {
+        animation-play-state: paused !important;
       }
 
       .corner {
         position: absolute;
         pointer-events: none;
-        opacity: 0.36;
-        filter: drop-shadow(0 0 8px ${safePrimary}55);
+        opacity: 0.30;
+        transform: translateZ(0);
       }
 
-      .tl { top: 0; left: 0; width: 250px; height: auto; }
-      .tr { top: 0; right: 0; width: 250px; height: auto; }
-      .bl { bottom: 0; left: 0; width: 240px; height: auto; }
-      .br { bottom: 0; right: 0; width: 270px; height: auto; }
+      .tl { top: 0; left: 0; width: 240px; height: auto; }
+      .tr { top: 0; right: 0; width: 240px; height: auto; }
+      .bl { bottom: 0; left: 0; width: 230px; height: auto; }
+      .br { bottom: 0; right: 0; width: 260px; height: auto; }
 
       .web-drop {
-        width: 130px;
+        width: 126px;
         right: 36px;
-        opacity: 0.42;
+        opacity: 0.36;
       }
 
       .float-slow {
-        animation: tamo-art-float 7s ease-in-out infinite;
+        animation: tamo-art-float 8s ease-in-out infinite;
+        will-change: transform;
       }
 
-      .reactor-spin {
-        animation: tamo-art-pulse 5s ease-in-out infinite;
+      .reactor-pulse {
+        animation: tamo-art-pulse 6s ease-in-out infinite;
+        will-change: opacity;
       }
 
       @keyframes tamo-art-float {
-        0%, 100% { transform: translateY(0); }
-        50% { transform: translateY(7px); }
+        0%, 100% { transform: translate3d(0, 0, 0); }
+        50% { transform: translate3d(0, 6px, 0); }
       }
 
       @keyframes tamo-art-pulse {
-        0%, 100% { opacity: 0.32; transform: scale(1); }
-        50% { opacity: 0.46; transform: scale(1.03); }
+        0%, 100% { opacity: 0.26; }
+        50% { opacity: 0.40; }
       }
 
       @media (prefers-reduced-motion: reduce) {
         .float-slow,
-        .reactor-spin {
+        .reactor-pulse {
           animation: none !important;
         }
       }
     </style>
 
-    <div class="art-layer">${artwork}</div>
+    <div class="art-layer" id="art-layer">${artwork}</div>
   `;
+
+  const layer = shadow.getElementById('art-layer');
+  if (visibilityHandler) {
+    document.removeEventListener('visibilitychange', visibilityHandler);
+  }
+  visibilityHandler = () => {
+    layer?.classList.toggle('paused', document.hidden);
+  };
+  visibilityHandler();
+  document.addEventListener('visibilitychange', visibilityHandler);
 
   lastRenderedKey = nextKey;
 }

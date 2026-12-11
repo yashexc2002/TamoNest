@@ -81,19 +81,28 @@ interface ParsedColor {
   a: number;
 }
 
+interface AttrWrite {
+  el: Element;
+  attr: string;
+  value: string;
+}
+
 let adoptedSheet: CSSStyleSheet | null = null;
 let lastAppliedCss = '';
 let isThemeActive = false;
+let isUserScrolling = false;
 let surfaceObserver: MutationObserver | null = null;
 let headObserver: MutationObserver | null = null;
 let scanTimer: number | null = null;
 let overlayScanTimer: number | null = null;
+let scrollIdleTimer: number | null = null;
 let fullRescanTimer: number | null = null;
 let settleTimers: number[] = [];
 let chunkRafId: number | null = null;
 let colorCtx: CanvasRenderingContext2D | null = null;
 let hasLoadListener = false;
 
+let scannedElements = new WeakSet<Element>();
 const pendingRoots = new Set<Element>();
 const colorParseCache = new Map<string, ParsedColor | null>();
 
@@ -245,7 +254,7 @@ function hasColorfulSvgShape(svg: SVGSVGElement): boolean {
   const shapes = svg.querySelectorAll(
     'path, circle, rect, polygon, line, ellipse'
   );
-  const checkLimit = Math.min(shapes.length, 14);
+  const checkLimit = Math.min(shapes.length, 10);
 
   for (let i = 0; i < checkLimit; i++) {
     const shapeStyle = window.getComputedStyle(shapes[i]);
@@ -259,7 +268,7 @@ function hasColorfulSvgShape(svg: SVGSVGElement): boolean {
   return false;
 }
 
-function classifySvgIcon(svg: SVGSVGElement): void {
+function collectSvgWrites(svg: SVGSVGElement, writes: AttrWrite[]): void {
   if (svg.hasAttribute(ICON_ATTR) || isInsideProtectedZone(svg)) return;
 
   const rect = svg.getBoundingClientRect();
@@ -282,101 +291,116 @@ function classifySvgIcon(svg: SVGSVGElement): void {
   if (!sample || !isNeutralColor(sample)) return;
 
   if (getLuminance(sample) < 150) {
-    svg.setAttribute(ICON_ATTR, 'auto');
+    writes.push({ el: svg, attr: ICON_ATTR, value: 'auto' });
   }
 }
 
-function classifyTextInk(el: HTMLElement, style: CSSStyleDeclaration): void {
-  if (el.hasAttribute(INK_ATTR) || SKIP_INK_TAGS.has(el.tagName)) return;
-  if (el.closest('pre, code')) return;
+function collectElementWrites(
+  el: Element,
+  vw: number,
+  vh: number,
+  writes: AttrWrite[],
+  forceRescan = false
+): void {
+  if (!forceRescan && scannedElements.has(el)) return;
 
-  const className = typeof el.className === 'string' ? el.className : '';
-  if (
-    className.includes('hljs') ||
-    className.includes('token') ||
-    className.includes('pl-')
-  ) {
-    return;
-  }
-
-  const textColor = parseCssColor(style.color);
-  if (!textColor || textColor.a < 0.2 || !isNeutralColor(textColor)) return;
-
-  const lum = getLuminance(textColor);
-  if (lum < 155) {
-    el.setAttribute(INK_ATTR, lum >= 82 ? 'muted' : 'primary');
-  }
-}
-
-function inspectPseudoMasks(el: HTMLElement): void {
-  for (const pseudo of ['::before', '::after'] as const) {
-    const attr = pseudo === '::before' ? CLEAR_BEFORE_ATTR : CLEAR_AFTER_ATTR;
-    if (el.hasAttribute(attr)) continue;
-
-    const ps = window.getComputedStyle(el, pseudo);
-    if (ps.content !== '""' && ps.content !== "''") continue;
-    if (ps.backgroundImage && ps.backgroundImage.includes('url(')) continue;
-
-    const hasMaskBg =
-      isNeutralGradient(ps.backgroundImage) ||
-      isOpaqueNeutralBg(ps.backgroundColor) ||
-      hasBrightWhiteShadow(ps.boxShadow);
-
-    if (!hasMaskBg) continue;
-
-    const pw = parseFloat(ps.width) || 0;
-    const ph = parseFloat(ps.height) || 0;
-    if (pw >= 80 || ph >= 24) {
-      el.setAttribute(attr, '1');
-    }
-  }
-}
-
-function classifyElement(el: Element, vw: number, vh: number): void {
   if (el instanceof SVGSVGElement) {
-    classifySvgIcon(el);
+    scannedElements.add(el);
+    collectSvgWrites(el, writes);
     return;
   }
 
   if (!(el instanceof HTMLElement)) return;
-  if (isInsideProtectedZone(el)) return;
+  if (isInsideProtectedZone(el)) {
+    scannedElements.add(el);
+    return;
+  }
 
   const style = window.getComputedStyle(el);
 
-  classifyTextInk(el, style);
+  // 1. Dark-on-Dark Text Ink Check
+  if (!el.hasAttribute(INK_ATTR) && !SKIP_INK_TAGS.has(el.tagName)) {
+    const className = typeof el.className === 'string' ? el.className : '';
+    if (
+      !className.includes('hljs') &&
+      !className.includes('token') &&
+      !className.includes('pl-') &&
+      !el.closest('pre, code')
+    ) {
+      const textColor = parseCssColor(style.color);
+      if (textColor && textColor.a >= 0.2 && isNeutralColor(textColor)) {
+        const lum = getLuminance(textColor);
+        if (lum < 155) {
+          writes.push({
+            el,
+            attr: INK_ATTR,
+            value: lum >= 82 ? 'muted' : 'primary',
+          });
+        }
+      }
+    }
+  }
 
   if (SKIP_SURFACE_TAGS.has(el.tagName) || el.closest('svg, pre, code')) {
+    scannedElements.add(el);
+    return;
+  }
+
+  const hasNeutralBg = isOpaqueNeutralBg(style.backgroundColor);
+  const hasNeutralGrad = isNeutralGradient(style.backgroundImage);
+  const hasWhiteShadow = hasBrightWhiteShadow(style.boxShadow);
+  const isStructuralBar =
+    el.tagName === 'HEADER' ||
+    el.tagName === 'NAV' ||
+    el.tagName === 'FOOTER' ||
+    el.tagName === 'MAIN' ||
+    style.position === 'fixed' ||
+    style.position === 'sticky';
+
+  // Fast exit without calling getBoundingClientRect() when element has nothing to theme!
+  if (!hasNeutralBg && !hasNeutralGrad && !hasWhiteShadow && !isStructuralBar) {
+    scannedElements.add(el);
     return;
   }
 
   const rect = el.getBoundingClientRect();
-  if (rect.width < 16 || rect.height < 16) return;
-
-  if (rect.width >= 140) {
-    inspectPseudoMasks(el);
-  }
-
-  if (
-    !el.hasAttribute(CLEAR_SHADOW_ATTR) &&
-    hasBrightWhiteShadow(style.boxShadow)
-  ) {
-    el.setAttribute(CLEAR_SHADOW_ATTR, '1');
-  }
-
-  if (
-    !el.hasAttribute(GRADIENT_ATTR) &&
-    isNeutralGradient(style.backgroundImage)
-  ) {
-    el.setAttribute(GRADIENT_ATTR, 'strip');
-  }
-
-  if (el.hasAttribute(SURFACE_ATTR)) return;
-
-  if (style.backgroundImage && style.backgroundImage.includes('url(')) {
+  if (rect.width < 16 || rect.height < 16) {
+    // 0px hidden elements ko WeakSet mein mark mat karo taaki jab wo expand hon toh scan ho sakein
     return;
   }
 
-  if (!isOpaqueNeutralBg(style.backgroundColor)) return;
+  scannedElements.add(el);
+
+  // Inspect ::before / ::after fade masks ONLY on structural/sticky bars (huge scroll perf win!)
+  if (isStructuralBar && rect.width >= 200) {
+    for (const pseudo of ['::before', '::after'] as const) {
+      const attr = pseudo === '::before' ? CLEAR_BEFORE_ATTR : CLEAR_AFTER_ATTR;
+      if (el.hasAttribute(attr)) continue;
+
+      const ps = window.getComputedStyle(el, pseudo);
+      if (ps.content !== '""' && ps.content !== "''") continue;
+      if (ps.backgroundImage && ps.backgroundImage.includes('url(')) continue;
+
+      if (
+        isNeutralGradient(ps.backgroundImage) ||
+        isOpaqueNeutralBg(ps.backgroundColor) ||
+        hasBrightWhiteShadow(ps.boxShadow)
+      ) {
+        writes.push({ el, attr, value: '1' });
+      }
+    }
+  }
+
+  if (hasWhiteShadow && !el.hasAttribute(CLEAR_SHADOW_ATTR)) {
+    writes.push({ el, attr: CLEAR_SHADOW_ATTR, value: '1' });
+  }
+
+  if (hasNeutralGrad && !el.hasAttribute(GRADIENT_ATTR)) {
+    writes.push({ el, attr: GRADIENT_ATTR, value: 'strip' });
+  }
+
+  if (!hasNeutralBg || el.hasAttribute(SURFACE_ATTR)) return;
+  if (style.backgroundImage && style.backgroundImage.includes('url(')) return;
 
   const role = el.getAttribute('role') ?? '';
   const isModal = el.getAttribute('aria-modal') === 'true';
@@ -404,40 +428,38 @@ function classifyElement(el: Element, vw: number, vh: number): void {
       (isFixedOrSticky && rect.top <= 20 && rect.height <= 110)) &&
     rect.width >= vw * 0.35;
 
+  let surfaceType: string;
   if (coversViewport && !isModal && role !== 'dialog') {
-    el.setAttribute(SURFACE_ATTR, 'canvas');
-    return;
+    surfaceType = 'canvas';
+  } else if (isBottomBackdropBar) {
+    surfaceType = 'canvas';
+  } else if (isTopHeaderBar) {
+    surfaceType = 'header-glass';
+  } else if (isFloatingRole) {
+    surfaceType = 'glass-blur';
+  } else if (isLargeCanvas || el.tagName === 'BODY' || el.tagName === 'MAIN') {
+    surfaceType = 'canvas';
+  } else if (rect.width >= 150 && rect.height >= 36) {
+    surfaceType = 'glass';
+  } else {
+    surfaceType = 'chip';
   }
 
-  if (isBottomBackdropBar) {
-    el.setAttribute(SURFACE_ATTR, 'canvas');
-    return;
-  }
-
-  if (isTopHeaderBar) {
-    el.setAttribute(SURFACE_ATTR, 'header-glass');
-    return;
-  }
-
-  if (isFloatingRole || isFixedOrSticky) {
-    el.setAttribute(SURFACE_ATTR, 'glass-blur');
-    return;
-  }
-
-  if (isLargeCanvas || el.tagName === 'BODY' || el.tagName === 'MAIN') {
-    el.setAttribute(SURFACE_ATTR, 'canvas');
-    return;
-  }
-
-  if (rect.width >= 150 && rect.height >= 36) {
-    el.setAttribute(SURFACE_ATTR, 'glass');
-    return;
-  }
-
-  el.setAttribute(SURFACE_ATTR, 'chip');
+  writes.push({ el, attr: SURFACE_ATTR, value: surfaceType });
 }
 
-function scanElementsChunked(elements: Element[], chunkSize = 700): void {
+function flushWrites(writes: AttrWrite[]): void {
+  for (let i = 0; i < writes.length; i++) {
+    const job = writes[i];
+    job.el.setAttribute(job.attr, job.value);
+  }
+}
+
+function scanElementsChunked(
+  elements: Element[],
+  chunkSize = 450,
+  forceRescan = false
+): void {
   if (chunkRafId !== null) {
     window.cancelAnimationFrame(chunkRafId);
     chunkRafId = null;
@@ -447,24 +469,31 @@ function scanElementsChunked(elements: Element[], chunkSize = 700): void {
   const vh = window.innerHeight || 720;
   let index = 0;
 
-  const firstEnd = Math.min(elements.length, chunkSize);
-  for (; index < firstEnd; index++) {
-    classifyElement(elements[index], vw, vh);
-  }
+  const processBatch = (limit: number) => {
+    const writes: AttrWrite[] = [];
+    for (; index < limit; index++) {
+      const el = elements[index];
+      if (el.isConnected) {
+        collectElementWrites(el, vw, vh, writes, forceRescan);
+      }
+    }
+    flushWrites(writes);
+  };
 
+  processBatch(Math.min(elements.length, chunkSize));
   if (index >= elements.length) return;
 
   const processNextChunk = () => {
     chunkRafId = null;
     if (!isThemeActive) return;
 
-    const end = Math.min(elements.length, index + chunkSize);
-    for (; index < end; index++) {
-      const el = elements[index];
-      if (el.isConnected) {
-        classifyElement(el, vw, vh);
-      }
+    // Agar user abhi scroll kar raha hai, toh scroll rukne tak chunk pause kar do!
+    if (isUserScrolling) {
+      chunkRafId = window.requestAnimationFrame(processNextChunk);
+      return;
     }
+
+    processBatch(Math.min(elements.length, index + chunkSize));
 
     if (index < elements.length) {
       chunkRafId = window.requestAnimationFrame(processNextChunk);
@@ -474,28 +503,34 @@ function scanElementsChunked(elements: Element[], chunkSize = 700): void {
   chunkRafId = window.requestAnimationFrame(processNextChunk);
 }
 
-function scanPriorityContainers(): void {
+function scanPriorityContainers(forceRescan = false): void {
   const vw = window.innerWidth || 1280;
   const vh = window.innerHeight || 720;
+  const writes: AttrWrite[] = [];
 
   const priorityNodes = document.querySelectorAll(PRIORITY_SELECTORS);
   priorityNodes.forEach((container) => {
-    classifyElement(container, vw, vh);
+    collectElementWrites(container, vw, vh, writes, forceRescan);
     const children = container.querySelectorAll('*');
-    const limit = Math.min(children.length, 400);
+    const limit = Math.min(children.length, 300);
     for (let i = 0; i < limit; i++) {
-      classifyElement(children[i], vw, vh);
+      collectElementWrites(children[i], vw, vh, writes, forceRescan);
     }
   });
+
+  flushWrites(writes);
 }
 
-function scanDocumentFull(): void {
-  scanPriorityContainers();
+function scanDocumentFull(forceRescan = false): void {
+  if (forceRescan) {
+    scannedElements = new WeakSet<Element>();
+  }
+  scanPriorityContainers(forceRescan);
   const allElements = Array.from(document.querySelectorAll('*'));
-  scanElementsChunked(allElements, 750);
+  scanElementsChunked(allElements, 450, forceRescan);
 }
 
-function scheduleFullRescan(delayMs = 160): void {
+function scheduleFullRescan(delayMs = 180): void {
   if (!isThemeActive) return;
   if (fullRescanTimer !== null) {
     window.clearTimeout(fullRescanTimer);
@@ -504,7 +539,11 @@ function scheduleFullRescan(delayMs = 160): void {
   fullRescanTimer = window.setTimeout(() => {
     fullRescanTimer = null;
     if (!isThemeActive) return;
-    scanDocumentFull();
+    if (isUserScrolling) {
+      scheduleFullRescan(240);
+      return;
+    }
+    scanDocumentFull(true);
   }, delayMs);
 }
 
@@ -515,28 +554,25 @@ function clearSettleTimers(): void {
   settleTimers = [];
 }
 
-/**
- * LinkedIn / Notion / Reddit jaise late-hydrating SPAs ke liye initial settle passes.
- * Already-styled elements 1 microsecond mein skip ho jaate hain -> zero lag!
- */
 function scheduleInitialSettleScans(): void {
   clearSettleTimers();
-  const delays = [450, 1200, 2500];
+  const delays = [500, 1500];
 
   for (const delay of delays) {
     const id = window.setTimeout(() => {
-      if (!isThemeActive) return;
-      scanDocumentFull();
+      if (!isThemeActive || isUserScrolling) return;
+      scanDocumentFull(true);
     }, delay);
     settleTimers.push(id);
   }
 }
 
 function handleWindowLoad(): void {
-  scheduleFullRescan(120);
+  scheduleFullRescan(150);
 }
 
 function clearTamoNestTags(): void {
+  scannedElements = new WeakSet<Element>();
   const selector = [
     `[${SURFACE_ATTR}]`,
     `[${INK_ATTR}]`,
@@ -568,26 +604,52 @@ function schedulePendingRootScan(): void {
       return;
     }
 
+    // Active scrolling ke beech ZERO DOM work! Scroll rukne par auto-flush hoga.
+    if (isUserScrolling) return;
+
     const rootsToScan = Array.from(pendingRoots);
     pendingRoots.clear();
+    if (rootsToScan.length === 0) return;
 
     window.requestAnimationFrame(() => {
-      if (!isThemeActive) return;
+      if (!isThemeActive || isUserScrolling) {
+        rootsToScan.forEach((r) => pendingRoots.add(r));
+        return;
+      }
+
       const vw = window.innerWidth || 1280;
       const vh = window.innerHeight || 720;
+      const writes: AttrWrite[] = [];
 
       for (const root of rootsToScan) {
         if (!root.isConnected) continue;
-        classifyElement(root, vw, vh);
+        collectElementWrites(root, vw, vh, writes, true);
         const descendants = root.querySelectorAll('*');
-        const limit = Math.min(descendants.length, 1200);
+        const limit = Math.min(descendants.length, 600);
         for (let i = 0; i < limit; i++) {
-          classifyElement(descendants[i], vw, vh);
+          collectElementWrites(descendants[i], vw, vh, writes, false);
         }
       }
-      scanPriorityContainers();
+
+      flushWrites(writes);
     });
-  }, 140);
+  }, 180);
+}
+
+function handlePassiveScroll(): void {
+  isUserScrolling = true;
+
+  if (scrollIdleTimer !== null) {
+    window.clearTimeout(scrollIdleTimer);
+  }
+
+  scrollIdleTimer = window.setTimeout(() => {
+    scrollIdleTimer = null;
+    isUserScrolling = false;
+    if (pendingRoots.size > 0) {
+      schedulePendingRootScan();
+    }
+  }, 220);
 }
 
 function handleDocumentInteraction(): void {
@@ -598,9 +660,9 @@ function handleDocumentInteraction(): void {
 
   overlayScanTimer = window.setTimeout(() => {
     overlayScanTimer = null;
-    if (!isThemeActive) return;
-    window.requestAnimationFrame(() => scanPriorityContainers());
-  }, 80);
+    if (!isThemeActive || isUserScrolling) return;
+    window.requestAnimationFrame(() => scanPriorityContainers(true));
+  }, 90);
 }
 
 function startSurfaceObserver(): void {
@@ -610,7 +672,6 @@ function startSurfaceObserver(): void {
 
       for (const m of mutations) {
         if (m.type === 'childList') {
-          // Expanding parent card containers (0px -> visible cards) ko bhi re-scan karo
           if (
             m.addedNodes.length > 0 &&
             m.target instanceof Element &&
@@ -641,20 +702,25 @@ function startSurfaceObserver(): void {
       }
     });
 
+    // Zero scroll storm: style/class mutations ko watch nahi karte!
     surfaceObserver.observe(document.body, {
       childList: true,
       subtree: true,
       attributes: true,
-      attributeFilter: ['class', 'style', 'open', 'hidden', 'data-state'],
+      attributeFilter: ['open', 'data-state'],
     });
 
     document.addEventListener('click', handleDocumentInteraction, {
       capture: true,
       passive: true,
     });
+
+    window.addEventListener('scroll', handlePassiveScroll, {
+      capture: true,
+      passive: true,
+    });
   }
 
-  // Late-loaded async CSS bundles (LinkedIn, Facebook, Notion) finish hote hi rescan karo
   if (!headObserver && document.head) {
     headObserver = new MutationObserver((mutations) => {
       let hasNewStylesheet = false;
@@ -668,7 +734,7 @@ function startSurfaceObserver(): void {
             node.rel === 'stylesheet'
           ) {
             hasNewStylesheet = true;
-            node.addEventListener('load', () => scheduleFullRescan(80), {
+            node.addEventListener('load', () => scheduleFullRescan(120), {
               once: true,
             });
           }
@@ -676,7 +742,7 @@ function startSurfaceObserver(): void {
       }
 
       if (hasNewStylesheet) {
-        scheduleFullRescan(180);
+        scheduleFullRescan(220);
       }
     });
 
@@ -709,6 +775,10 @@ function stopSurfaceObserverAndClean(): void {
     capture: true,
   });
 
+  window.removeEventListener('scroll', handlePassiveScroll, {
+    capture: true,
+  });
+
   if (scanTimer !== null) {
     window.clearTimeout(scanTimer);
     scanTimer = null;
@@ -717,6 +787,11 @@ function stopSurfaceObserverAndClean(): void {
   if (overlayScanTimer !== null) {
     window.clearTimeout(overlayScanTimer);
     overlayScanTimer = null;
+  }
+
+  if (scrollIdleTimer !== null) {
+    window.clearTimeout(scrollIdleTimer);
+    scrollIdleTimer = null;
   }
 
   if (fullRescanTimer !== null) {
@@ -731,6 +806,7 @@ function stopSurfaceObserverAndClean(): void {
     chunkRafId = null;
   }
 
+  isUserScrolling = false;
   pendingRoots.clear();
   clearTamoNestTags();
 }
@@ -771,10 +847,10 @@ function resolveThemePalette(settings: ThemeSettings) {
     glow1: hexToRgba(glowPrimary, 0.34),
     glow2: hexToRgba(glowSecondary, 0.26),
     accentSoft: hexToRgba(accent, 0.22),
-    glass: hexToRgba(bg2, 0.5),
-    headerGlass: hexToRgba(bg, 0.62),
-    glassStrong: hexToRgba(bg, 0.88),
-    chip: hexToRgba(bg2, 0.64),
+    glass: hexToRgba(bg2, 0.56),
+    headerGlass: hexToRgba(bg, 0.78),
+    glassStrong: hexToRgba(bg, 0.92),
+    chip: hexToRgba(bg2, 0.68),
     glassBorder: hexToRgba(accent, 0.28),
     subtleBorder: 'rgba(255, 255, 255, 0.11)',
   };
@@ -1009,18 +1085,27 @@ export function applyThemeToPage(settings: ThemeSettings): void {
       color-scheme: dark;
     }
 
-    /* 2. Silky Full-Viewport Aurora Backdrop */
+    /* 2. 60-FPS GPU-Composited Static Aurora Backdrop (Zero scroll repaint!) */
     html {
+      background-color: var(--tamonest-bg) !important;
+      min-height: 100% !important;
+      color: var(--tamonest-text) !important;
+    }
+
+    html::before {
+      content: "" !important;
+      position: fixed !important;
+      inset: 0 !important;
+      z-index: -1 !important;
+      pointer-events: none !important;
+      transform: translateZ(0) !important;
       background-color: var(--tamonest-bg) !important;
       background-image:
         radial-gradient(ellipse 65% 55% at 10% 12%, var(--tamonest-glow-1) 0%, transparent 65%),
         radial-gradient(ellipse 60% 50% at 88% 18%, var(--tamonest-glow-2) 0%, transparent 65%),
         radial-gradient(ellipse 70% 55% at 50% 96%, var(--tamonest-glow-1) 0%, transparent 68%),
         linear-gradient(145deg, var(--tamonest-bg) 0%, var(--tamonest-bg-2) 100%) !important;
-      background-attachment: fixed !important;
       background-repeat: no-repeat !important;
-      min-height: 100% !important;
-      color: var(--tamonest-text) !important;
     }
 
     body,
@@ -1062,7 +1147,7 @@ export function applyThemeToPage(settings: ThemeSettings): void {
       box-shadow: none !important;
     }
 
-    /* 4. Frosted Glass Dropdowns, Menus & Popovers */
+    /* 4. Lightweight Frosted Glass Dropdowns, Menus & Popovers */
     tp-yt-iron-dropdown #contentWrapper,
     ytd-multi-page-menu-renderer,
     ytd-multi-page-menu-renderer #header,
@@ -1084,8 +1169,8 @@ export function applyThemeToPage(settings: ThemeSettings): void {
     [role="listbox"],
     [aria-modal="true"] {
       background-color: var(--tamonest-glass-strong) !important;
-      backdrop-filter: blur(22px) saturate(165%) !important;
-      -webkit-backdrop-filter: blur(22px) saturate(165%) !important;
+      backdrop-filter: blur(12px) !important;
+      -webkit-backdrop-filter: blur(12px) !important;
       border-color: var(--tamonest-border) !important;
       color: var(--tamonest-text) !important;
     }
@@ -1105,7 +1190,7 @@ export function applyThemeToPage(settings: ThemeSettings): void {
       color: var(--tamonest-text) !important;
     }
 
-    /* 5. Smart Surface Layers */
+    /* 5. Smart Surface Layers (Fast GPU scrolling!) */
     [${SURFACE_ATTR}="canvas"] {
       background-color: transparent !important;
       background-image: none !important;
@@ -1114,8 +1199,8 @@ export function applyThemeToPage(settings: ThemeSettings): void {
     [${SURFACE_ATTR}="header-glass"] {
       background-color: var(--tamonest-header-glass) !important;
       background-image: none !important;
-      backdrop-filter: blur(18px) saturate(155%) !important;
-      -webkit-backdrop-filter: blur(18px) saturate(155%) !important;
+      backdrop-filter: blur(10px) !important;
+      -webkit-backdrop-filter: blur(10px) !important;
       border-color: var(--tamonest-subtle-border) !important;
     }
 
@@ -1126,8 +1211,8 @@ export function applyThemeToPage(settings: ThemeSettings): void {
 
     [${SURFACE_ATTR}="glass-blur"] {
       background-color: var(--tamonest-glass-strong) !important;
-      backdrop-filter: blur(18px) saturate(160%) !important;
-      -webkit-backdrop-filter: blur(18px) saturate(160%) !important;
+      backdrop-filter: blur(10px) !important;
+      -webkit-backdrop-filter: blur(10px) !important;
       border-color: var(--tamonest-border) !important;
     }
 
@@ -1168,8 +1253,8 @@ export function applyThemeToPage(settings: ThemeSettings): void {
     .input-area-container,
     input-container {
       background-color: var(--tamonest-glass-strong) !important;
-      backdrop-filter: blur(18px) saturate(155%) !important;
-      -webkit-backdrop-filter: blur(18px) saturate(155%) !important;
+      backdrop-filter: blur(10px) !important;
+      -webkit-backdrop-filter: blur(10px) !important;
       border-color: var(--tamonest-border) !important;
     }
 
@@ -1237,9 +1322,9 @@ export function applyThemeToPage(settings: ThemeSettings): void {
   `;
 
   isThemeActive = true;
-  scanDocumentFull();
   applyCssToDocument(nextCss);
   mountThemeArtOverlay(p.pattern, p.accent, p.glowSecondaryHex);
+  scanDocumentFull(true);
   startSurfaceObserver();
   scheduleInitialSettleScans();
 }
