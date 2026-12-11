@@ -120,7 +120,9 @@ export default function ThemeStudio({ plan = 'free' }: ThemeStudioProps) {
     if (isSiteSupported) {
       const applied = await sendThemeToActiveTab(nextSettings);
       if (!applied) {
-        setStatusNote('Refresh this tab once so TamoNest can style it.');
+        setStatusNote(
+          'This browser-protected page (like the Chrome Web Store) cannot be styled.'
+        );
       } else {
         setStatusNote('');
       }
@@ -128,7 +130,6 @@ export default function ThemeStudio({ plan = 'free' }: ThemeStudioProps) {
       setStatusNote('');
     }
 
-    // Baaki saare open web tabs ko bhi turant sync signal bhejo
     void broadcastThemeSyncToAllTabs(isSiteSupported ? activeTabId : undefined);
   };
 
