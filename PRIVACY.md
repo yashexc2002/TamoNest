@@ -19,7 +19,7 @@ If you voluntarily sign in to enable Cloud Backup & Sync:
 - Passwords are never stored locally inside the extension.
 - You can sign out at any time from the TamoNest Settings page to immediately clear your local session token.
 
-## 3. Why TamoNest Requests Each Permission
+
 
 ## 3. Why TamoNest Requests Each Permission
 
@@ -29,8 +29,8 @@ If you voluntarily sign in to enable Cloud Backup & Sync:
 | **`alarms`** | Runs your Pomodoro timer and Water / Eye-Rest reminders reliably in the background. |
 | **`notifications`** | Displays desktop alerts when a Pomodoro session or health reminder completes. |
 | **`tabs`** | Detects the active tab's hostname and syncs theme updates across open tabs. TamoNest never records or transmits your browsing history. |
-| **`scripting`** | Injects TamoNest's bundled theme and virtual pet script into already-open tabs so themes apply instantly without forcing a page reload. |
-| **Host Permissions (`http://*/*`, `https://*/*`)** | Allows you to apply glass themes, custom fonts, and display your floating Virtual Pet on any website you choose to style. |
+| **`scripting`** | Injects the TamoNest theme engine and virtual pet into already-open tabs so themes apply immediately without requiring a page reload. |
+| **`host_permissions` (`http://*/*`, `https://*/*`)** | Allows TamoNest to style webpages and display your virtual pet on websites you visit. TamoNest never reads, collects, or transmits page content or browsing history. |
 
 ## 4. Third-Party Sharing
 
